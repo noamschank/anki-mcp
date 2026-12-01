@@ -1,0 +1,19 @@
+[project]
+name = "anki-mcp"
+version = "0.1.0"
+description = "Remote-MCP-Server, der Anki-Wiederholungen über AnkiConnect für Claude verfügbar macht"
+authors = [
+    { name = "Noam Schank", email = "346869550+noamschank@users.noreply.github.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "httpx>=0.29.0",
+    "mcp[cli]>=2.3.0",
+]
+
+[project.scripts]
+anki-mcp = "anki_mcp.server:main"
+
+[build-system]
+requires = ["uv_build>=0.12.16,<0.13.0"]
+build-backend = "uv_build"
