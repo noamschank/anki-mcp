@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlencode, urlparse
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 SCOPE = "anki"
 ACCESS_TTL = 60 * 60
 REFRESH_TTL = 90 * 24 * 60 * 60
@@ -44,6 +44,8 @@ You help the user study Anki cards, often in voice chat. Speak the user's langua
    button intervals when useful. If the user names a rating themselves (Again/Hard/Good/Easy or 1-4,
    or the equivalent in their language), use it.
 5. Call rate_card with the rating and the card_id; the result already contains the next card.
+If the user wants to skip a card for today, use bury_card; if they never want to see it again, use
+suspend_card (ask first if it is unclear which one they mean).
 For voice: no formatting, read lists as flowing speech, keep it short.
 """
 
@@ -117,7 +119,19 @@ TOOLS = [
           {"ease": {"type": "integer", "minimum": 1, "maximum": 4, "description": "1 Again, 2 Hard, 3 Good, 4 Easy"},
            "card_id": {"type": "integer", "description": "card_id of the card to rate (guards against rating the wrong card)"}},
           ["ease"]),
-    _tool("undo_last_rating", "Undoes the last rating and returns that card again."),
+    _tool("suspend_card",
+          "Suspends the current card: Anki will not show it again until it is unsuspended in the browser. "
+          "Use when the user says the card is useless, wrong or not needed. Returns the next card.",
+          {"card_id": {"type": "integer", "description": "card_id of the card to suspend (guards against the wrong card)"},
+           "whole_note": {"type": "boolean", "default": False,
+                          "description": "Also suspend the note's other cards (e.g. the reverse direction)"}}),
+    _tool("bury_card",
+          "Buries the current card: it is hidden until tomorrow, then comes back as normal. "
+          "Use when the user wants to skip it for today. Returns the next card.",
+          {"card_id": {"type": "integer", "description": "card_id of the card to bury (guards against the wrong card)"},
+           "whole_note": {"type": "boolean", "default": False,
+                          "description": "Also bury the note's other cards (e.g. the reverse direction)"}}),
+    _tool("undo_last_rating", "Undoes the last action (a rating, suspending or burying) and returns that card again."),
     _tool("end_review", "Ends the review and returns Anki to the deck list."),
 ]
 

@@ -39,8 +39,8 @@ Try it: *"Let's study my Spanish deck."*
   Tokens are stored only as hashes.
 - **New…** next to the passphrase creates a new one and signs out every connected Claude account.
 - **Turn off** under *Internet access* removes the public address immediately.
-- Claude can only do what the six tools allow: list decks, start/end a review, read the current card,
-  rate it, undo the last rating. It cannot edit or delete cards.
+- Claude can only do what the eight tools allow: list decks, start/end a review, read the current card,
+  rate, suspend or bury it, undo the last action. It cannot edit or delete cards.
 
 ## Tools
 
@@ -50,7 +50,9 @@ Try it: *"Let's study my Spanish deck."*
 | `start_review(deck)` | Start a review; returns the first card |
 | `get_current_card` | Front and back separately, plus the intervals of the four buttons |
 | `rate_card(ease, card_id)` | 1 Again, 2 Hard, 3 Good, 4 Easy; returns the next card |
-| `undo_last_rating` | Undo the last rating |
+| `suspend_card(card_id, whole_note)` | Suspend the card (hidden until you unsuspend it in Anki's browser); returns the next card |
+| `bury_card(card_id, whole_note)` | Bury the card until tomorrow; returns the next card |
+| `undo_last_rating` | Undo the last rating, suspend or bury |
 | `end_review` | Back to the deck list |
 
 ## Troubleshooting

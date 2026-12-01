@@ -201,19 +201,10 @@ class AnkiBridge:
             res["next_card"] = nxt
         return res
 
-    def tool_undo_last_rating(self) -> Dict[str, Any]:
-        def work() -> Optional[int]:
-            before = self._reviewer()
-            if hasattr(self.mw, "undo"):
-                self.mw.undo()
-            else:
-                self.mw.onUndo()
-            return before.card.id if before else None
-
-        before_id = self.on_main(work)
-
-        # The undo runs asynchronously, and Anki only refreshes the reviewer while its window has
-        # focus. Anki is usually in the background here, so trigger the refresh ourselves.
+    def _wait_for_new_card(self, before_id: Optional[int]) -> Optional[Dict[str, Any]]:
+        """After an Anki operation (undo, suspend, bury) the reviewer reloads asynchronously, and only
+        refreshes while its window has focus. Anki is usually in the background here, so trigger the
+        refresh ourselves and wait until the card changes."""
         def refreshed() -> Optional[Dict[str, Any]]:
             r = self.mw.reviewer
             if self.mw.state == "review" and r and hasattr(r, "refresh_if_needed"):
@@ -226,7 +217,55 @@ class AnkiBridge:
             if card is None or card["card_id"] != before_id:
                 break
             time.sleep(0.1)
-        return {"undone": True, "card": card}
+        return card
+
+    def _hide_current(self, kind: str, card_id: Optional[int], whole_note: bool) -> Dict[str, Any]:
+        """kind is 'suspend' or 'bury'; uses the reviewer's own commands (same as Anki's buttons)."""
+        def work() -> Dict[str, Any]:
+            r = self._reviewer()
+            if not r:
+                return {"error": "No review is active."}
+            summary = self._card_summary(r)
+            if card_id is not None and r.card.id != int(card_id):
+                return {"error": "The current card is not the one given.", "current_card": summary}
+            fn = getattr(r, "%s_current_%s" % (kind, "note" if whole_note else "card"), None)
+            if fn is None:
+                return {"error": "This Anki version cannot %s cards from the review screen." % kind}
+            fn()
+            return {"card_id": summary["card_id"], "front": summary["front"]}
+
+        res = self.on_main(work)
+        if "error" in res:
+            return res
+        done = "suspended" if kind == "suspend" else "buried"
+        out: Dict[str, Any] = {done: {"card_id": res["card_id"], "front": res["front"],
+                                      "scope": "whole note" if whole_note else "card"}}
+        nxt = self._wait_for_new_card(res["card_id"])
+        if nxt is None:
+            out.update(done=True, message="Nothing else is due in this deck today.")
+        else:
+            out["next_card"] = nxt
+        return out
+
+    def tool_suspend_card(self, card_id: Optional[int] = None, whole_note: bool = False) -> Dict[str, Any]:
+        return self._hide_current("suspend", card_id, bool(whole_note))
+
+    def tool_bury_card(self, card_id: Optional[int] = None, whole_note: bool = False) -> Dict[str, Any]:
+        return self._hide_current("bury", card_id, bool(whole_note))
+
+    def tool_undo_last_rating(self) -> Dict[str, Any]:
+        def work() -> Optional[int]:
+            before = self._reviewer()
+            if hasattr(self.mw, "undo"):
+                self.mw.undo()
+            else:
+                self.mw.onUndo()
+            return before.card.id if before else None
+
+        before_id = self.on_main(work)
+        if before_id is None:  # e.g. undoing a suspend that ended the review: reopen the reviewer
+            self.on_main(lambda: self.mw.moveToState("review"))
+        return {"undone": True, "card": self._wait_for_new_card(before_id)}
 
     def tool_end_review(self) -> Dict[str, str]:
         self.on_main(lambda: self.mw.moveToState("deckBrowser"))
