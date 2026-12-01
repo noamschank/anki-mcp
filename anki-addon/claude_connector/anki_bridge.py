@@ -202,16 +202,31 @@ class AnkiBridge:
         return res
 
     def tool_undo_last_rating(self) -> Dict[str, Any]:
-        def work() -> bool:
+        def work() -> Optional[int]:
+            before = self._reviewer()
             if hasattr(self.mw, "undo"):
                 self.mw.undo()
             else:
                 self.mw.onUndo()
-            return True
+            return before.card.id if before else None
 
-        self.on_main(work)
-        time.sleep(0.3)
-        return {"undone": True, "card": self.on_main(self._current)}
+        before_id = self.on_main(work)
+
+        # The undo runs asynchronously, and Anki only refreshes the reviewer while its window has
+        # focus. Anki is usually in the background here, so trigger the refresh ourselves.
+        def refreshed() -> Optional[Dict[str, Any]]:
+            r = self.mw.reviewer
+            if self.mw.state == "review" and r and hasattr(r, "refresh_if_needed"):
+                r.refresh_if_needed()
+            return self._current()
+
+        card = None
+        for _ in range(30):
+            card = self.on_main(refreshed)
+            if card is None or card["card_id"] != before_id:
+                break
+            time.sleep(0.1)
+        return {"undone": True, "card": card}
 
     def tool_end_review(self) -> Dict[str, str]:
         self.on_main(lambda: self.mw.moveToState("deckBrowser"))
