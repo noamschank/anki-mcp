@@ -21,10 +21,10 @@ CANDIDATES = [
 
 
 def cli() -> Optional[str]:
-    found = shutil.which("tailscale")
-    if found:
-        return found
-    return next((p for p in CANDIDATES if os.path.exists(p)), None)
+    # Prefer the real binary: /usr/local/bin/tailscale on macOS is a shell wrapper, and killing the
+    # wrapper on a timeout would leave the actual CLI running in the background.
+    found = next((p for p in CANDIDATES if os.path.exists(p)), None)
+    return found or shutil.which("tailscale")
 
 
 def _run(args: List[str], timeout: float = 20) -> subprocess.CompletedProcess:

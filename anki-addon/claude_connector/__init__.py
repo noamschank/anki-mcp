@@ -70,12 +70,13 @@ class ConnectorDialog(QDialog):
         row = QHBoxLayout()
         self.funnel_btn = QPushButton("Turn on")
         qconnect(self.funnel_btn.clicked, self.on_funnel)
-        self.funnel_label = QLabel()
+        row.addWidget(self.funnel_btn)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.funnel_label = QLabel()  # own line, so long messages wrap inside the window
         self.funnel_label.setWordWrap(True)
         self.funnel_label.setOpenExternalLinks(True)
-        row.addWidget(self.funnel_btn)
-        row.addWidget(self.funnel_label, 1)
-        lay.addLayout(row)
+        lay.addWidget(self.funnel_label)
 
         lay.addWidget(self._heading("3. Add to Claude"))
         lay.addWidget(QLabel("claude.ai → Settings → Connectors → Add custom connector. Paste this URL:"))
