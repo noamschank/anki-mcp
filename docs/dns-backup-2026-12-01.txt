@@ -1,7 +1,7 @@
-DNS-Sicherung noamschank.com, 2026-12-01 (vor dem Wechsel zu Cloudflare)
-Nameserver (Green): ns1.namesrv.ch, ns2.namesrv.net, ns3.namesrv.io
+DNS backup of noamschank.com, 2026-12-01 (before moving to Cloudflare)
+Nameservers (Green): ns1.namesrv.ch, ns2.namesrv.net, ns3.namesrv.io
 
-Öffentlich abgefragt (dig):
+Queried publicly (dig):
 noamschank.com.      A     185.199.108.153
 noamschank.com.      A     185.199.109.153
 noamschank.com.      A     185.199.110.153
@@ -12,4 +12,4 @@ noamschank.com.      AAAA  2606:50c0:8002::153
 noamschank.com.      AAAA  2606:50c0:8003::153
 noamschank.com.      TXT   "google-site-verification=hxOl67N53tXTvU2AhjQiQPPAYt2Jt-J7I8XblUzpRt0"
 www.noamschank.com.  CNAME noamschank.github.io.
-(keine MX-, CAA-Einträge)
+(no MX or CAA records)

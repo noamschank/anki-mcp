@@ -1,7 +1,7 @@
 [project]
 name = "anki-mcp"
 version = "0.1.0"
-description = "Remote-MCP-Server, der Anki-Wiederholungen über AnkiConnect für Claude verfügbar macht"
+description = "Remote MCP server that exposes Anki reviews to Claude through AnkiConnect"
 authors = [
     { name = "Noam Schank", email = "346869550+noamschank@users.noreply.github.com" }
 ]

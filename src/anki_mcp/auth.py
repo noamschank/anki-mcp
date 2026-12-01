@@ -108,7 +108,7 @@ class PassphraseOAuthProvider:
         if not uris or not uris <= self.allowed_redirects:
             raise RegistrationError(
                 error="invalid_redirect_uri",
-                error_description="Dieser Server akzeptiert nur Claude als Client.",
+                error_description="This server only accepts Claude as a client.",
             )
         self.store.data["clients"][client_info.client_id] = client_info.model_dump(mode="json")
         self.store.save()
@@ -130,19 +130,19 @@ class PassphraseOAuthProvider:
         if request.method == "GET":
             req_id = request.query_params.get("req", "")
             if req_id not in self.pending:
-                return HTMLResponse(_page("Link abgelaufen. Bitte die Verbindung in Claude neu starten."), 400)
+                return HTMLResponse(_page("This link has expired. Please start the connection in Claude again."), 400)
             return HTMLResponse(_page(form=req_id))
 
         form = await request.form()
         req_id = str(form.get("req", ""))
         entry = self.pending.get(req_id)
         if not entry or entry[2] < time.time():
-            return HTMLResponse(_page("Link abgelaufen. Bitte die Verbindung in Claude neu starten."), 400)
+            return HTMLResponse(_page("This link has expired. Please start the connection in Claude again."), 400)
         if self._too_many_failures():
-            return HTMLResponse(_page("Zu viele Fehlversuche. Bitte 15 Minuten warten."), 429)
+            return HTMLResponse(_page("Too many failed attempts. Please wait 15 minutes."), 429)
         if not verify_passphrase(str(form.get("passphrase", "")), self.passphrase_hash):
             self.failures.append(time.time())
-            return HTMLResponse(_page("Falsche Passphrase.", form=req_id), 401)
+            return HTMLResponse(_page("Wrong passphrase.", form=req_id), 401)
 
         del self.pending[req_id]
         client_id, params, _ = entry
@@ -183,7 +183,7 @@ class PassphraseOAuthProvider:
 
     async def exchange_authorization_code(self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode) -> OAuthToken:
         if self.codes.pop(authorization_code.code, None) is None:
-            raise TokenError(error="invalid_grant", error_description="Code bereits verwendet")
+            raise TokenError(error="invalid_grant", error_description="Code already used")
         return self._issue(client.client_id, authorization_code.scopes, authorization_code.resource)
 
     # ------------------------------------------------------------- refresh
@@ -196,7 +196,7 @@ class PassphraseOAuthProvider:
     async def exchange_refresh_token(self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str]) -> OAuthToken:
         old = _h(refresh_token.token)
         if self.store.data["refresh"].pop(old, None) is None:
-            raise TokenError(error="invalid_grant", error_description="Refresh-Token ungültig")
+            raise TokenError(error="invalid_grant", error_description="Invalid refresh token")
         self.store.data["access"] = {k: v for k, v in self.store.data["access"].items() if v.get("refresh") != old}
         return self._issue(client.client_id, scopes or refresh_token.scopes, refresh_token.resource)
 
@@ -232,13 +232,13 @@ def _page(message: str = "", form: str | None = None) -> str:
   <input type="hidden" name="req" value="{html.escape(form)}">
   <label for="p">Passphrase</label>
   <input id="p" type="password" name="passphrase" autocomplete="current-password" autofocus required>
-  <button type="submit">Claude Zugriff erlauben</button>
+  <button type="submit">Allow Claude access</button>
 </form>"""
-    return f"""<!doctype html><html lang="de"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Anki-Konnektor</title>
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Anki connector</title>
 <style>
 :root{{color-scheme:light dark}}body{{font:16px system-ui,sans-serif;max-width:26rem;margin:12vh auto;padding:0 16px}}
 h1{{font-size:1.3rem}}label{{display:block;margin:1rem 0 .3rem}}input[type=password]{{width:100%;padding:.6rem;font-size:1rem;box-sizing:border-box}}
 button{{margin-top:1rem;width:100%;padding:.7rem;font-size:1rem;cursor:pointer}}.msg{{color:#c33}}
-</style></head><body><h1>Anki-Konnektor</h1>
-<p>Claude möchte auf deine Anki-Karten zugreifen.</p>{msg}{body}</body></html>"""
+</style></head><body><h1>Anki connector</h1>
+<p>Claude wants to access your Anki cards.</p>{msg}{body}</body></html>"""

@@ -27,7 +27,7 @@ class AnkiConnect:
             r = await self._client.post(self.url, json=payload)
         except httpx.HTTPError as e:
             raise AnkiError(
-                "Anki ist nicht erreichbar. Läuft Anki mit AnkiConnect auf dem Laptop, und ist der Laptop wach?"
+                "Anki is unreachable. Is Anki with AnkiConnect running on the laptop, and is the laptop awake?"
             ) from e
         data = r.json()
         if data.get("error"):
@@ -49,7 +49,7 @@ _ANSWER_SPLIT = re.compile(r"<hr[^>]*id\s*=\s*['\"]?answer['\"]?[^>]*>", re.I)
 def html_to_text(s: str) -> str:
     s = _DROP.sub("", s or "")
     s = _SOUND.sub("", s)
-    s = _IMG.sub(" [Bild] ", s)
+    s = _IMG.sub(" [image] ", s)
     s = _LI.sub("\n• ", s)
     s = _BLOCK.sub("\n", s)
     s = _TAG.sub("", s)
@@ -68,7 +68,7 @@ def split_back(answer_html: str) -> str:
     return parts[1] if len(parts) == 2 else (answer_html or "")
 
 
-EASE_NAMES = {1: "Nochmal", 2: "Schwer", 3: "Gut", 4: "Einfach"}
+EASE_NAMES = {1: "Again", 2: "Hard", 3: "Good", 4: "Easy"}
 
 
 def card_summary(card: dict[str, Any]) -> dict[str, Any]:

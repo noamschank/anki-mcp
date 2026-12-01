@@ -29,21 +29,21 @@ CONFIG = DATA_DIR / "config.json"
 KEYCHAIN_SERVICE = "anki-mcp"
 
 INSTRUCTIONS = """\
-Du hilfst beim Lernen von Anki-Karten, oft per Sprachchat. Ablauf:
-1. list_decks zeigt die Stapel mit fälligen Karten. Frag, welchen Stapel, falls unklar.
-2. start_review startet die Wiederholung und liefert die erste Karte.
-3. Lies NUR die Vorderseite (front) vor und warte auf die Antwort. Verrate die Rückseite nicht vorher.
-4. Danach die Rückseite (back) kurz vorlesen bzw. mit der Antwort vergleichen, eine Bewertung
-   vorschlagen und die Intervalle der Knöpfe nennen, wenn hilfreich. Wenn die Person selbst eine
-   Bewertung nennt (Nochmal/Schwer/Gut/Einfach oder 1-4), diese übernehmen.
-5. rate_card mit der Bewertung und der card_id aufrufen; das Ergebnis enthält direkt die nächste Karte.
-Für Sprache: Formatierung weglassen, Aufzählungen flüssig vorlesen, kurz bleiben.
+You help the user study Anki cards, often in voice chat. Speak the user's language. Flow:
+1. list_decks shows the decks with cards due today. Ask which deck if it is unclear.
+2. start_review starts the review and returns the first card.
+3. Read ONLY the front and wait for the answer. Do not reveal the back beforehand.
+4. Then read the back briefly or compare it with the answer, suggest a rating and mention the
+   button intervals when useful. If the user names a rating themselves (Again/Hard/Good/Easy or 1-4,
+   or the equivalent in their language), use it.
+5. Call rate_card with the rating and the card_id; the result already contains the next card.
+For voice: no formatting, read lists as flowing speech, keep it short.
 """
 
 
 def load_config() -> dict[str, Any]:
     if not CONFIG.exists():
-        sys.exit(f"Keine Konfiguration unter {CONFIG}. Zuerst: anki-mcp init --public-url https://...")
+        sys.exit(f"No configuration at {CONFIG}. Run first: anki-mcp init --public-url https://...")
     return json.loads(CONFIG.read_text())
 
 
@@ -88,10 +88,10 @@ def build_server(cfg: dict[str, Any]) -> MCPServer:
 
     @mcp.tool()
     async def list_decks(
-        only_due: Annotated[bool, Field(description="Nur Stapel mit heute fälligen Karten zeigen")] = True,
+        only_due: Annotated[bool, Field(description="Only show decks with cards due today")] = True,
     ) -> dict[str, Any]:
-        """Listet die Anki-Stapel (voller Pfad) mit den heute fälligen Karten: neu, in Lernphase, Wiederholung.
-        Die Zahlen eines Oberstapels enthalten seine Unterstapel."""
+        """Lists the Anki decks (full path) with the cards due today: new, learning, review.
+        A parent deck's counts include its subdecks."""
         ids = await anki.call("deckNamesAndIds")
         full_name = {v: k for k, v in ids.items()}
         stats = await anki.call("getDeckStats", decks=list(ids))
@@ -109,69 +109,69 @@ def build_server(cfg: dict[str, Any]) -> MCPServer:
 
     @mcp.tool()
     async def start_review(
-        deck: Annotated[str, Field(description="Exakter Stapelname, z. B. 'OR::Haftpflichtrecht'")],
+        deck: Annotated[str, Field(description="Exact deck name, e.g. 'OR::Haftpflichtrecht'")],
     ) -> dict[str, Any]:
-        """Startet die Wiederholung eines Stapels in Anki und gibt die erste Karte zurück."""
+        """Starts reviewing a deck in Anki and returns the first card."""
         names = await anki.call("deckNames")
         if deck not in names:
             matches = [n for n in names if deck.lower() in n.lower()]
             if len(matches) == 1:
                 deck = matches[0]
             else:
-                return {"error": "Stapel nicht gefunden", "candidates": matches[:15]}
+                return {"error": "Deck not found", "candidates": matches[:15]}
         await anki.call("guiDeckReview", name=deck)
         card = await next_card()
         if card is None:
-            return {"deck": deck, "done": True, "message": "In diesem Stapel ist heute nichts mehr fällig."}
+            return {"deck": deck, "done": True, "message": "Nothing else is due in this deck today."}
         return {"deck": deck, "card": card}
 
     @mcp.tool()
     async def get_current_card() -> dict[str, Any]:
-        """Holt die aktuelle Karte: Vorderseite und Rückseite getrennt, plus Intervalle der vier Knöpfe."""
+        """Gets the current card: front and back separately, plus the intervals of the four buttons."""
         card = await current()
         if card is None:
-            return {"active": False, "message": "Keine Wiederholung aktiv. Zuerst start_review aufrufen."}
+            return {"active": False, "message": "No review is active. Call start_review first."}
         return {"active": True, "card": card}
 
     @mcp.tool()
     async def rate_card(
-        ease: Annotated[int, Field(ge=1, le=4, description="1 Nochmal, 2 Schwer, 3 Gut, 4 Einfach")],
+        ease: Annotated[int, Field(ge=1, le=4, description="1 Again, 2 Hard, 3 Good, 4 Easy")],
         card_id: Annotated[
-            int | None, Field(description="card_id der Karte, die bewertet werden soll (Schutz vor Verwechslung)")
+            int | None, Field(description="card_id of the card to rate (guards against rating the wrong card)")
         ] = None,
     ) -> dict[str, Any]:
-        """Bewertet die aktuelle Karte und gibt die nächste Karte samt Intervallen zurück."""
+        """Rates the current card and returns the next card with its button intervals."""
         card = await current()
         if card is None:
-            return {"error": "Keine Wiederholung aktiv."}
+            return {"error": "No review is active."}
         if card_id is not None and card["card_id"] != card_id:
-            return {"error": "Die aktuelle Karte ist eine andere als angegeben.", "current_card": card}
+            return {"error": "The current card is not the one given.", "current_card": card}
         if card["buttons"] and not any(k.startswith(f"{ease} ") for k in card["buttons"]):
-            return {"error": f"Knopf {ease} ist für diese Karte nicht verfügbar.", "buttons": card["buttons"]}
+            return {"error": f"Button {ease} is not available for this card.", "buttons": card["buttons"]}
         await anki.call("guiShowAnswer")
         ok = await anki.call("guiAnswerCard", ease=ease)
         if not ok:
-            return {"error": "Anki hat die Bewertung abgelehnt."}
+            return {"error": "Anki rejected the rating."}
         nxt = await next_card(card["card_id"])
         result: dict[str, Any] = {"rated": {"card_id": card["card_id"], "ease": ease, "label": EASE_NAMES[ease]}}
         if nxt is None:
             result["done"] = True
-            result["message"] = "Geschafft – für diesen Stapel ist heute nichts mehr fällig."
+            result["message"] = "Done – nothing else is due in this deck today."
         else:
             result["next_card"] = nxt
         return result
 
     @mcp.tool()
     async def undo_last_rating() -> dict[str, Any]:
-        """Macht die letzte Bewertung rückgängig und gibt die betroffene Karte wieder zurück."""
+        """Undoes the last rating and returns that card again."""
         ok = await anki.call("guiUndo")
         return {"undone": bool(ok), "card": await current()}
 
     @mcp.tool()
     async def end_review() -> dict[str, str]:
-        """Beendet die Wiederholung und kehrt in Anki zur Stapelübersicht zurück."""
+        """Ends the review and returns Anki to the deck list."""
         await anki.call("guiDeckBrowser")
-        return {"status": "beendet"}
+        return {"status": "ended"}
 
     @mcp.custom_route("/login", methods=["GET", "POST"])
     async def login(request: Request) -> Response:
@@ -218,7 +218,7 @@ def init(public_url: str, port: int) -> None:
     passphrase = _new_passphrase()
     subprocess.run(
         ["security", "add-generic-password", "-U", "-a", os.environ.get("USER", "anki"), "-s", KEYCHAIN_SERVICE,
-         "-l", "Anki-MCP-Konnektor Passphrase", "-w", passphrase],
+         "-l", "Anki MCP connector passphrase", "-w", passphrase],
         check=True,
     )
     cfg = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
@@ -227,16 +227,16 @@ def init(public_url: str, port: int) -> None:
     os.chmod(CONFIG, 0o600)
     # Changing the passphrase also logs out every existing Claude connection.
     (DATA_DIR / "oauth_state.json").unlink(missing_ok=True)
-    print(f"Konfiguration geschrieben: {CONFIG}")
-    print(f"Passphrase im Schlüsselbund gespeichert (Dienst '{KEYCHAIN_SERVICE}'). In die Zwischenablage kopieren mit:")
+    print(f"Configuration written: {CONFIG}")
+    print(f"Passphrase stored in the Keychain (service '{KEYCHAIN_SERVICE}'). Copy it to the clipboard with:")
     print(f"  security find-generic-password -s {KEYCHAIN_SERVICE} -w | pbcopy")
 
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="anki-mcp")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("serve", help="Server starten")
-    i = sub.add_parser("init", help="Konfiguration und neue Passphrase erzeugen")
+    sub.add_parser("serve", help="Start the server")
+    i = sub.add_parser("init", help="Create the configuration and a new passphrase")
     i.add_argument("--public-url", required=True)
     i.add_argument("--port", type=int, default=8790)
     args = p.parse_args()
