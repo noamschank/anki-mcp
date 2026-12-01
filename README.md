@@ -4,6 +4,10 @@ A self-hosted remote MCP server that lets Claude quiz you on your Anki cards, in
 on your phone. It wraps [AnkiConnect](https://ankiweb.net/shared/info/2055492159) on the laptop and is
 reachable through a Cloudflare Tunnel at `https://anki.noamschank.com/mcp`.
 
+> **Want to use this yourself?** Use the **Anki add-on** in [`anki-addon/`](anki-addon/README.md):
+> no Python, no domain, no Cloudflare – just the add-on plus the free Tailscale app.
+> The rest of this README describes the original self-hosted setup.
+
 ```
 Claude (phone/web) ──HTTPS──> Cloudflare (WAF) ──tunnel──> cloudflared ──> anki-mcp :8790 ──> AnkiConnect :8765 ──> Anki
 ```
