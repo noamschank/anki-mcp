@@ -5,7 +5,8 @@ the front, you answer, it tells you the back and rates the card the way you say.
 
 No Python, no command line, no domain. You need:
 
-- **Anki** (desktop, version 23.10 or newer) on a computer that stays awake while you study
+- **Anki** (desktop, version 23.10 or newer) on a **Mac** that stays awake while you study.
+  Windows and Linux are not tested yet.
 - **Tailscale** (free) to make the connector reachable for Claude
 - A **Claude** plan that supports custom connectors
 
