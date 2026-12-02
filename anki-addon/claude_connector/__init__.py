@@ -7,6 +7,7 @@ Settings: Tools → Claude Connector…
 from __future__ import annotations
 
 import os
+import time
 from typing import Any, Optional
 
 from aqt import gui_hooks, mw
@@ -20,6 +21,18 @@ from .server import ConnectorServer
 
 ADDON_DIR = os.path.dirname(__file__)
 STATE_PATH = os.path.join(ADDON_DIR, "user_files", "state.json")  # user_files survives add-on updates
+LOG_PATH = os.path.join(ADDON_DIR, "user_files", "connector.log")
+
+
+def _log(msg: str) -> None:
+    """Request log for troubleshooting (paths and status codes only; no tokens or card content)."""
+    try:
+        if os.path.exists(LOG_PATH) and os.path.getsize(LOG_PATH) > 1_000_000:
+            os.replace(LOG_PATH, LOG_PATH + ".1")
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+    except OSError:
+        pass
 
 _server: Optional[ConnectorServer] = None
 _error: Optional[str] = None
@@ -35,7 +48,7 @@ def _start() -> None:
     if _server:
         return
     try:
-        _server = ConnectorServer(AnkiBridge(mw), STATE_PATH, _port())
+        _server = ConnectorServer(AnkiBridge(mw), STATE_PATH, _port(), log=_log)
         _server.start()
         _error = None
     except OSError as e:

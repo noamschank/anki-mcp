@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlencode, urlparse
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 SCOPE = "anki"
 ACCESS_TTL = 60 * 60
 REFRESH_TTL = 90 * 24 * 60 * 60
@@ -46,6 +46,10 @@ You help the user study Anki cards, often in voice chat. Speak the user's langua
 5. Call rate_card with the rating and the card_id; the result already contains the next card.
 If the user wants to skip a card for today, use bury_card; if they never want to see it again, use
 suspend_card (ask first if it is unclear which one they mean).
+search_cards finds cards on a topic (e.g. "are there other cards about this?"); it does not change
+anything and does not disturb the running review. Summarise the hits briefly instead of reading them all.
+edit_card changes the text of a card (e.g. to rename it or fix a mistake). Before calling it, tell
+the user exactly which field you will change and the new wording, and only proceed once they agree.
 For voice: no formatting, read lists as flowing speech, keep it short.
 """
 
@@ -131,7 +135,27 @@ TOOLS = [
           {"card_id": {"type": "integer", "description": "card_id of the card to bury (guards against the wrong card)"},
            "whole_note": {"type": "boolean", "default": False,
                           "description": "Also bury the note's other cards (e.g. the reverse direction)"}}),
-    _tool("undo_last_rating", "Undoes the last action (a rating, suspending or burying) and returns that card again."),
+    _tool("search_cards",
+          "Searches the whole collection and returns matching cards (front and back as text, deck, card_id, "
+          "status). Read-only; does not affect the current review. Accepts plain words (all must appear, "
+          "case-insensitive; use * as a wildcard, e.g. 'vertrag*') and Anki search syntax, e.g. "
+          "'deck:\"Obligationenrecht\" Irrtum', 'front:*Schwarm*', 'tag:exam', '\"exact phrase\"', 'a OR b'.",
+          {"query": {"type": "string", "description": "Search terms or Anki search syntax"},
+           "deck": {"type": "string", "description": "Optional: limit to this deck (and its subdecks)"},
+           "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50,
+                     "description": "Maximum number of cards to return"}},
+          ["query"]),
+    _tool("edit_card",
+          "Changes one field of a card's note, e.g. to rename the card (change its front) or fix its back. "
+          "Only after the user confirmed the exact new wording. Plain text; line breaks are kept. The field's "
+          "previous formatting is replaced. Undo with undo_last_rating. Returns the old and new text.",
+          {"card_id": {"type": "integer", "description": "card_id from the current card or from search_cards"},
+           "new_text": {"type": "string", "description": "The complete new content of the field"},
+           "field": {"type": "string", "description": "Field name (see 'fields' in the card). "
+                                                      "Default: the note's first field, usually the front."}},
+          ["card_id", "new_text"]),
+    _tool("undo_last_rating",
+          "Undoes the last action (a rating, suspending, burying or an edit) and returns the current card."),
     _tool("end_review", "Ends the review and returns Anki to the deck list."),
 ]
 
@@ -218,10 +242,20 @@ class _Handler(BaseHTTPRequestHandler):
         return ("http://" if local else "https://") + self.host
 
     def body(self) -> bytes:
+        return self._body
+
+    def _read_body(self) -> None:
+        # Always consume the whole request body, even if we answer with an error. Tailscale's proxy
+        # reuses connections, and unread bytes would be parsed as the next request (-> 400, dropped call).
+        self._body = b""
+        if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+            self.close_connection = True
+            raise ValueError("chunked bodies are not supported")
         n = int(self.headers.get("Content-Length") or 0)
         if n > MAX_BODY:
+            self.close_connection = True
             raise ValueError("body too large")
-        return self.rfile.read(n) if n else b""
+        self._body = self.rfile.read(n) if n else b""
 
     def send(self, status: int, payload: Any = None, ctype: str = "application/json",
              headers: Optional[Dict[str, str]] = None) -> None:
@@ -257,10 +291,15 @@ class _Handler(BaseHTTPRequestHandler):
         self._dispatch("DELETE")
 
     def do_OPTIONS(self) -> None:
+        try:
+            self._read_body()
+        except ValueError:
+            pass
         self.send(204, headers={"Allow": "GET, POST, OPTIONS"})
 
     def _dispatch(self, method: str) -> None:
         try:
+            self._read_body()
             if not self.host_allowed():
                 return self.send(421, {"error": "misdirected_request"})
             path = urlparse(self.path).path
@@ -487,6 +526,7 @@ class _Handler(BaseHTTPRequestHandler):
             fn = getattr(self.connector.bridge, "tool_" + str(name), None)
             if not fn or name not in {t["name"] for t in TOOLS}:
                 return _rpc_error(mid, -32602, "Unknown tool: %s" % name)
+            t0 = time.time()
             try:
                 result = fn(**args)
                 is_error = isinstance(result, dict) and "error" in result
@@ -494,6 +534,7 @@ class _Handler(BaseHTTPRequestHandler):
                 result, is_error = {"error": "Invalid arguments: %s" % e}, True
             except Exception as e:
                 result, is_error = {"error": str(e)}, True
+            self.connector.log("tool %s %.2fs%s" % (name, time.time() - t0, " ERROR" if is_error else ""))
             return _rpc_ok(mid, {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=1)}],
                                  "structuredContent": result, "isError": is_error})
         return _rpc_error(mid, -32601, "Method not found: %s" % method)

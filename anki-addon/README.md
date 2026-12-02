@@ -39,8 +39,10 @@ Try it: *"Let's study my Spanish deck."*
   Tokens are stored only as hashes.
 - **New…** next to the passphrase creates a new one and signs out every connected Claude account.
 - **Turn off** under *Internet access* removes the public address immediately.
-- Claude can only do what the eight tools allow: list decks, start/end a review, read the current card,
-  rate, suspend or bury it, undo the last action. It cannot edit or delete cards.
+- Claude can only do what the ten tools allow: list decks, start/end a review, read the current card,
+  rate, suspend or bury it, search cards, change the text of a card, undo the last action. It cannot
+  delete cards or notes, and it only changes a card's text after you confirmed the new wording
+  (fields with images or audio are left alone; undo restores the old text).
 
 ## Tools
 
@@ -52,7 +54,9 @@ Try it: *"Let's study my Spanish deck."*
 | `rate_card(ease, card_id)` | 1 Again, 2 Hard, 3 Good, 4 Easy; returns the next card |
 | `suspend_card(card_id, whole_note)` | Suspend the card (hidden until you unsuspend it in Anki's browser); returns the next card |
 | `bury_card(card_id, whole_note)` | Bury the card until tomorrow; returns the next card |
-| `undo_last_rating` | Undo the last rating, suspend or bury |
+| `search_cards(query, deck, limit)` | Search the whole collection (plain words or Anki search syntax); read-only |
+| `edit_card(card_id, new_text, field)` | Change one field of a card, e.g. rename its front; asks you first |
+| `undo_last_rating` | Undo the last rating, suspend, bury or edit |
 | `end_review` | Back to the deck list |
 
 ## Troubleshooting
@@ -62,6 +66,9 @@ Try it: *"Let's study my Spanish deck."*
   System Settings → Battery → Options → *Prevent automatic sleeping on power adapter when the display is off*.
 - **"Port 8767 is busy":** change the port in Tools → Add-ons → Claude Connector → Config, restart Anki,
   then press Turn off / Turn on in the Claude Connector window.
+- **Something went wrong and you want to see what happened:** the add-on keeps a request log
+  (paths, status codes and tool names, no card content or tokens) in
+  `addons21/claude_connector/user_files/connector.log` inside Anki's data folder.
 - **A dialog is open in Anki:** close it; the connector drives Anki's normal review screen.
 
 ## Building from source
