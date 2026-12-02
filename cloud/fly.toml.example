@@ -1,0 +1,27 @@
+# Copy to fly.toml in the repository root (cloud/setup.sh does this) and set `app`.
+app = "CHANGE-ME"
+primary_region = "fra"
+kill_signal = "SIGINT"
+kill_timeout = 30          # time for the final AnkiWeb sync when the machine stops
+
+[build]
+  dockerfile = "cloud/Dockerfile"
+
+[env]
+  DATA_DIR = "/data"
+  PORT = "8080"
+
+[mounts]
+  source = "anki_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"   # stops when idle, so it costs almost nothing
+  auto_start_machines = true    # starts again when Claude calls it
+  min_machines_running = 0
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

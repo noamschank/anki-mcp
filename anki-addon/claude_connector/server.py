@@ -183,7 +183,12 @@ TOOLS = [
 
 
 class ConnectorServer:
-    def __init__(self, bridge: Any, state_path: str, port: int, log: Callable[[str], None] = lambda m: None):
+    def __init__(self, bridge: Any, state_path: str, port: int, log: Callable[[str], None] = lambda m: None,
+                 bind: str = "127.0.0.1", allowed_hosts: tuple = (), extra_routes: Optional[dict] = None):
+        # bind/allowed_hosts/extra_routes are used by the cloud version (cloud/cloud_app.py).
+        self.bind = bind
+        self.allowed_hosts = tuple(h.lower() for h in allowed_hosts)
+        self.extra_routes = extra_routes or {}
         self.bridge = bridge
         self.state = State(state_path)
         self.port = port
@@ -201,7 +206,7 @@ class ConnectorServer:
         class Handler(_Handler):
             connector = server
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        self.httpd = ThreadingHTTPServer((self.bind, self.port), Handler)
         self.httpd.daemon_threads = True
         self.thread = threading.Thread(target=self.httpd.serve_forever, name="claude-connector", daemon=True)
         self.thread.start()
@@ -253,7 +258,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def host_allowed(self) -> bool:
         h = self.host.rsplit(":", 1)[0] if not self.host.startswith("[") else self.host
-        return h in ("127.0.0.1", "localhost", "[::1]") or h.endswith(".ts.net")
+        return h in ("127.0.0.1", "localhost", "[::1]") or h.endswith(".ts.net") or h in self.connector.allowed_hosts
 
     @property
     def base(self) -> str:
@@ -336,6 +341,9 @@ class _Handler(BaseHTTPRequestHandler):
                 ("POST", "/mcp"): self.mcp,
             }
             handler = routes.get((method, path))
+            if not handler and (method, path) in self.connector.extra_routes:
+                extra = self.connector.extra_routes[(method, path)]
+                handler = lambda: extra(self)  # noqa: E731
             if handler:
                 return handler()
             if path == "/mcp":
