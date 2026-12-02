@@ -102,6 +102,7 @@ class AnkiBridge:
             note_type = None
         return {
             "card_id": card.id,
+            "note_id": card.nid,
             "fields": self._field_names(card),
             "deck": col.decks.name(card.odid or card.did),
             "note_type": note_type,
@@ -284,6 +285,7 @@ class AnkiBridge:
                 c = col.get_card(cid)
                 cards.append({
                     "card_id": c.id,
+                    "note_id": c.nid,
                     "deck": col.decks.name(c.odid or c.did),
                     "front": html_to_text(c.question())[:500],
                     "back": html_to_text(split_back(c.answer()))[:500],
@@ -340,6 +342,297 @@ class AnkiBridge:
         if before_id is None and self.on_main(lambda: self.mw.state) == "overview":
             self.on_main(lambda: self.mw.moveToState("review"))
         return {"undone": True, "card": self._wait_for_new_card(before_id)}
+
+    # ---------------------------------------------------------------- collection tools (1.3.0)
+
+    def _notify(self, changes: Any) -> None:
+        """Tell Anki's screens (deck list, reviewer, browser) about a change made outside an operation,
+        and refresh the reviewer even though Anki's window is usually not focused."""
+        try:
+            from aqt import gui_hooks
+            gui_hooks.operation_did_execute(getattr(changes, "changes", changes), None)
+        except Exception:
+            pass
+        if hasattr(self.mw, "update_undo_actions"):
+            self.mw.update_undo_actions()
+        r = self.mw.reviewer
+        if self.mw.state == "review" and r and hasattr(r, "refresh_if_needed"):
+            r.refresh_if_needed()
+
+    def _deck_id(self, name: str) -> Optional[int]:
+        col = self._col()
+        for d in col.decks.all_names_and_ids():
+            if d.name == name or d.name.lower() == (name or "").lower():
+                return d.id
+        return None
+
+    def _notetype(self, name: str) -> Optional[dict]:
+        col = self._col()
+        for m in col.models.all_names_and_ids():
+            if m.name == name or m.name.lower() == (name or "").lower():
+                return col.models.get(m.id)
+        return None
+
+    @staticmethod
+    def _ids(value: Any) -> List[int]:
+        if value is None:
+            return []
+        if isinstance(value, (int, str)):
+            value = [value]
+        return [int(v) for v in value]
+
+    @staticmethod
+    def _tag_string(tags: Any) -> str:
+        if isinstance(tags, str):
+            tags = tags.replace(",", " ").split()
+        return " ".join(str(t).strip().replace(" ", "_") for t in (tags or []) if str(t).strip())
+
+    def _status(self, card: Any) -> str:
+        return {-1: "suspended", -2: "buried", -3: "buried", 0: "new", 1: "learning", 3: "learning"}.get(
+            card.queue, "review")
+
+    def _add_one(self, spec: Dict[str, Any], default_deck: Optional[str] = None,
+                 default_type: Optional[str] = None) -> Dict[str, Any]:
+        """Main thread. spec: deck, note_type, fields {name: text}, tags."""
+        from anki.notes import NoteFieldsCheckResult
+        col = self._col()
+        deck = spec.get("deck") or default_deck
+        type_name = spec.get("note_type") or default_type
+        fields = spec.get("fields") or {}
+        if not deck or not type_name or not fields:
+            return {"status": "error", "error": "deck, note_type and fields are required"}
+        did = self._deck_id(deck)
+        if did is None:
+            return {"status": "error", "error": "Deck '%s' does not exist (create it with create_deck)." % deck}
+        model = self._notetype(type_name)
+        if model is None:
+            return {"status": "error", "error": "Unknown note type '%s'." % type_name,
+                    "note_types": [m.name for m in col.models.all_names_and_ids()]}
+        note = col.new_note(model)
+        names = list(note.keys())
+        for key, value in fields.items():
+            match = [n for n in names if n == key] or [n for n in names if n.lower() == str(key).lower()]
+            if not match:
+                return {"status": "error", "error": "Unknown field '%s'." % key, "fields": names}
+            note[match[0]] = str(value).replace("\r\n", "\n").replace("\n", "<br>")
+        tags = self._tag_string(spec.get("tags"))
+        if tags:
+            note.tags = tags.split()
+        state = note.fields_check()
+        if state == NoteFieldsCheckResult.DUPLICATE:
+            existing: List[int] = []
+            try:
+                from anki.collection import SearchNode
+                node = SearchNode(dupe=SearchNode.Dupe(notetype_id=model["id"], first_field=note.fields[0]))
+                existing = list(col.find_notes(col.build_search_string(node)))[:5]
+            except Exception:
+                pass
+            return {"status": "duplicate", "message": "A note with the same first field already exists; "
+                    "not added.", "existing_note_ids": existing, "first_field": html_to_text(note.fields[0])}
+        problems = {NoteFieldsCheckResult.EMPTY: "The first field is empty.",
+                    NoteFieldsCheckResult.MISSING_CLOZE: "Cloze note without a {{c1::...}} deletion.",
+                    NoteFieldsCheckResult.NOTETYPE_NOT_CLOZE: "Cloze deletions used in a non-cloze note type."}
+        if state in problems:
+            return {"status": "error", "error": problems[state]}
+        changes = col.add_note(note, did)
+        self._notify(changes)
+        return {"status": "added", "note_id": note.id, "card_ids": [c.id for c in note.cards()],
+                "deck": col.decks.name(did), "note_type": model["name"]}
+
+    def tool_add_note(self, deck: str, note_type: str, fields: Dict[str, str], tags: Any = None) -> Dict[str, Any]:
+        res = self.on_main(lambda: self._add_one(
+            {"deck": deck, "note_type": note_type, "fields": fields, "tags": tags}))
+        return res
+
+    def tool_add_notes(self, notes: List[Dict[str, Any]], deck: Optional[str] = None,
+                       note_type: Optional[str] = None) -> Dict[str, Any]:
+        if not isinstance(notes, list) or not notes:
+            return {"error": "notes must be a non-empty list"}
+        if len(notes) > 100:
+            return {"error": "At most 100 notes per call."}
+
+        def work() -> Dict[str, Any]:
+            results = []
+            for i, spec in enumerate(notes):
+                try:
+                    r = self._add_one(spec if isinstance(spec, dict) else {}, deck, note_type)
+                except Exception as e:
+                    r = {"status": "error", "error": str(e)}
+                results.append({"index": i, **r})
+            count = {s: sum(1 for r in results if r["status"] == s) for s in ("added", "duplicate", "error")}
+            return {"summary": count, "results": results}
+
+        return self.on_main(work, timeout=60)
+
+    def tool_get_note_types(self) -> Dict[str, Any]:
+        def work() -> List[Dict[str, Any]]:
+            col = self._col()
+            out = []
+            for m in col.models.all_names_and_ids():
+                model = col.models.get(m.id)
+                out.append({"name": model["name"], "fields": [f["name"] for f in model["flds"]],
+                            "cloze": model.get("type") == 1})
+            return out
+
+        return {"note_types": self.on_main(work)}
+
+    def tool_create_deck(self, name: str) -> Dict[str, Any]:
+        def work() -> Dict[str, Any]:
+            col = self._col()
+            clean = "::".join(p.strip() for p in (name or "").split("::"))
+            if not clean or any(not p for p in clean.split("::")):
+                return {"error": "Invalid deck name."}
+            existing = self._deck_id(clean)
+            if existing is not None:
+                return {"status": "exists", "deck": col.decks.name(existing), "deck_id": existing}
+            out = col.decks.add_normal_deck_with_name(clean)
+            self._notify(out)
+            return {"status": "created", "deck": clean, "deck_id": out.id}
+
+        return self.on_main(work)
+
+    def tool_get_note(self, note_id: Optional[int] = None, card_id: Optional[int] = None) -> Dict[str, Any]:
+        def work() -> Dict[str, Any]:
+            col = self._col()
+            try:
+                note = col.get_card(int(card_id)).note() if note_id is None and card_id is not None \
+                    else col.get_note(int(note_id))
+            except Exception:
+                return {"error": "Note not found (give note_id or card_id)."}
+            cards = [{"card_id": c.id, "deck": col.decks.name(c.odid or c.did), "status": self._status(c)}
+                     for c in note.cards()]
+            return {"note_id": note.id, "note_type": note.note_type()["name"], "tags": note.tags,
+                    "fields": {k: html_to_text(v) for k, v in note.items()},
+                    "fields_html": dict(note.items()), "cards": cards}
+
+        return self.on_main(work)
+
+    def tool_move_cards(self, card_ids: Any, deck: str) -> Dict[str, Any]:
+        ids = self._ids(card_ids)
+        if not ids:
+            return {"error": "card_ids is empty"}
+
+        def work() -> Dict[str, Any]:
+            did = self._deck_id(deck)
+            if did is None:
+                return {"error": "Deck '%s' does not exist (create it with create_deck)." % deck}
+            out = self._col().set_deck(ids, did)
+            self._notify(out)
+            return {"moved": out.count, "deck": self._col().decks.name(did)}
+
+        return self.on_main(work)
+
+    def _tags(self, note_ids: Any, tags: Any, add: bool) -> Dict[str, Any]:
+        ids, tag_str = self._ids(note_ids), self._tag_string(tags)
+        if not ids or not tag_str:
+            return {"error": "note_ids and tags are required"}
+
+        def work() -> Dict[str, Any]:
+            col = self._col()
+            out = col.tags.bulk_add(ids, tag_str) if add else col.tags.bulk_remove(ids, tag_str)
+            self._notify(out)
+            return {"notes_changed": out.count, ("added" if add else "removed"): tag_str.split()}
+
+        return self.on_main(work)
+
+    def tool_add_tags(self, note_ids: Any, tags: Any) -> Dict[str, Any]:
+        return self._tags(note_ids, tags, True)
+
+    def tool_remove_tags(self, note_ids: Any, tags: Any) -> Dict[str, Any]:
+        return self._tags(note_ids, tags, False)
+
+    def tool_unsuspend_card(self, card_ids: Any) -> Dict[str, Any]:
+        ids = self._ids(card_ids)
+        if not ids:
+            return {"error": "card_ids is empty"}
+
+        def work() -> Dict[str, Any]:
+            col = self._col()
+            cards = [col.get_card(i) for i in ids]
+            suspended = [c.id for c in cards if c.queue == -1]
+            if suspended:
+                self._notify(col.sched.unsuspend_cards(suspended))
+            return {"unsuspended": suspended, "were_not_suspended": [c.id for c in cards if c.id not in suspended]}
+
+        return self.on_main(work)
+
+    def tool_delete_notes(self, note_ids: Any, confirm: bool = False) -> Dict[str, Any]:
+        ids = self._ids(note_ids)
+        if not ids:
+            return {"error": "note_ids is empty"}
+        if confirm is not True:
+            return {"error": "Not deleted. Tell the user which notes would be deleted, get an explicit yes, "
+                             "then call again with confirm: true."}
+
+        def work() -> Dict[str, Any]:
+            col = self._col()
+            found = []
+            for nid in ids:
+                try:
+                    note = col.get_note(nid)
+                    found.append({"note_id": nid, "first_field": html_to_text(note.fields[0])[:100]})
+                except Exception:
+                    pass
+            if not found:
+                return {"error": "None of these notes exist."}
+            out = col.remove_notes([f["note_id"] for f in found])
+            self._notify(out)
+            return {"deleted_cards": out.count, "deleted_notes": found,
+                    "not_found": [i for i in ids if i not in {f["note_id"] for f in found}],
+                    "undo": "undo_last_rating restores them"}
+
+        return self.on_main(work)
+
+    def tool_sync(self) -> Dict[str, Any]:
+        done = threading.Event()
+
+        def start() -> Optional[str]:
+            if not self.mw.pm.sync_auth():
+                return "Anki is not logged in to AnkiWeb on this computer."
+            if hasattr(self.mw, "media_syncer") and self.mw.media_syncer.is_syncing():
+                return "A sync is already running."
+            self.mw._sync_collection_and_media(done.set)
+            return None
+
+        err = self.on_main(start)
+        if err:
+            return {"error": err}
+        if not done.wait(180):
+            return {"status": "still running", "message": "The sync is taking long; check Anki on the computer."}
+        return {"status": "synced"}
+
+    def tool_card_info(self, card_id: int) -> Dict[str, Any]:
+        def work() -> Dict[str, Any]:
+            col = self._col()
+            try:
+                card = col.get_card(int(card_id))
+            except Exception:
+                return {"error": "No card with this card_id."}
+            out: Dict[str, Any] = {
+                "card_id": card.id, "note_id": card.nid, "deck": col.decks.name(card.odid or card.did),
+                "front": html_to_text(card.question())[:300], "status": self._status(card),
+                "interval_days": card.ivl if card.ivl > 0 else 0, "reviews": card.reps, "lapses": card.lapses,
+            }
+            try:
+                st = col.card_stats_data(card.id)
+                day = lambda ts: time.strftime("%Y-%m-%d", time.localtime(ts))
+                if st.HasField("due_date"):
+                    out["due"] = day(st.due_date)
+                elif st.HasField("due_position"):
+                    out["due"] = "new card, position %d" % st.due_position
+                out["added"] = day(st.added)
+                if st.HasField("latest_review"):
+                    out["last_review"] = day(st.latest_review)
+                if st.HasField("ease") and st.ease:
+                    out["ease_percent"] = round(st.ease / 10)
+                if st.HasField("fsrs_retrievability"):
+                    out["retrievability_percent"] = round(st.fsrs_retrievability * 100)
+                out["card_type"] = st.card_type
+            except Exception:
+                pass
+            return out
+
+        return self.on_main(work)
 
     def tool_end_review(self) -> Dict[str, str]:
         self.on_main(lambda: self.mw.moveToState("deckBrowser"))

@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlencode, urlparse
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 SCOPE = "anki"
 ACCESS_TTL = 60 * 60
 REFRESH_TTL = 90 * 24 * 60 * 60
@@ -46,6 +46,10 @@ You help the user study Anki cards, often in voice chat. Speak the user's langua
 5. Call rate_card with the rating and the card_id; the result already contains the next card.
 If the user wants to skip a card for today, use bury_card; if they never want to see it again, use
 suspend_card (ask first if it is unclear which one they mean).
+Read-only tools can be used freely. Before any tool marked WRITES other than rating, burying or
+suspending during a review, say briefly what you will change and get the user's OK. delete_notes
+needs an explicit yes from the user for exactly those notes. To add notes, check the field names with
+get_note_types first. Everything can be undone with undo_last_rating right afterwards.
 search_cards finds cards on a topic (e.g. "are there other cards about this?"); it does not change
 anything and does not disturb the running review. Summarise the hits briefly instead of reading them all.
 edit_card changes the text of a card (e.g. to rename it or fix a mistake). Before calling it, tell
@@ -110,53 +114,68 @@ def _tool(name: str, description: str, properties: Optional[dict] = None, requir
     return {"name": name, "description": description, "inputSchema": schema}
 
 
+_CID = {"type": "integer", "description": "card_id (from the current card or search_cards)"}
+_CIDS = {"type": "array", "items": {"type": "integer"}, "description": "card_ids"}
+_NIDS = {"type": "array", "items": {"type": "integer"}, "description": "note_ids (from search_cards or get_note)"}
+_TAGS = {"type": "array", "items": {"type": "string"}, "description": "Tags, e.g. ['exam', 'OR::AT']"}
+_GUARD = {"type": "integer", "description": "card_id of the current card (guards against acting on the wrong card)"}
+_WHOLE = {"type": "boolean", "default": False, "description": "Also affect the note's other cards (e.g. reverse)"}
+_NOTE = {"type": "object", "properties": {
+    "deck": {"type": "string", "description": "Existing deck, e.g. 'Spanish::Verbs'"},
+    "note_type": {"type": "string", "description": "Note type name from get_note_types, e.g. 'Basic', 'Cloze'"},
+    "fields": {"type": "object", "additionalProperties": {"type": "string"},
+               "description": "Field name -> content (HTML allowed; line breaks are kept)"},
+    "tags": _TAGS}}
+
 TOOLS = [
-    _tool("list_decks",
-          "Lists the Anki decks (full path) with the cards due today: new, learning, review. "
-          "A parent deck's counts include its subdecks.",
-          {"only_due": {"type": "boolean", "default": True, "description": "Only show decks with cards due today"}}),
-    _tool("start_review", "Starts reviewing a deck in Anki and returns the first card.",
-          {"deck": {"type": "string", "description": "Exact deck name, e.g. 'Spanish::Verbs'"}}, ["deck"]),
-    _tool("get_current_card",
-          "Gets the current card: front and back separately, plus the intervals of the four buttons."),
-    _tool("rate_card", "Rates the current card and returns the next card with its button intervals.",
-          {"ease": {"type": "integer", "minimum": 1, "maximum": 4, "description": "1 Again, 2 Hard, 3 Good, 4 Easy"},
-           "card_id": {"type": "integer", "description": "card_id of the card to rate (guards against rating the wrong card)"}},
-          ["ease"]),
-    _tool("suspend_card",
-          "Suspends the current card: Anki will not show it again until it is unsuspended in the browser. "
-          "Use when the user says the card is useless, wrong or not needed. Returns the next card.",
-          {"card_id": {"type": "integer", "description": "card_id of the card to suspend (guards against the wrong card)"},
-           "whole_note": {"type": "boolean", "default": False,
-                          "description": "Also suspend the note's other cards (e.g. the reverse direction)"}}),
-    _tool("bury_card",
-          "Buries the current card: it is hidden until tomorrow, then comes back as normal. "
-          "Use when the user wants to skip it for today. Returns the next card.",
-          {"card_id": {"type": "integer", "description": "card_id of the card to bury (guards against the wrong card)"},
-           "whole_note": {"type": "boolean", "default": False,
-                          "description": "Also bury the note's other cards (e.g. the reverse direction)"}}),
+    # --- reviewing
+    _tool("list_decks", "Read-only. Lists decks with today's due cards (new, learning, review).",
+          {"only_due": {"type": "boolean", "default": True, "description": "Only decks with cards due today"}}),
+    _tool("start_review", "Opens the review of a deck in Anki and returns the first card.",
+          {"deck": {"type": "string", "description": "Deck name, e.g. 'Spanish::Verbs'"}}, ["deck"]),
+    _tool("get_current_card", "Read-only. The card currently under review: front, back, button intervals."),
+    _tool("rate_card", "WRITES: rates the current card (1 Again, 2 Hard, 3 Good, 4 Easy); returns the next card.",
+          {"ease": {"type": "integer", "minimum": 1, "maximum": 4}, "card_id": _GUARD}, ["ease"]),
+    _tool("bury_card", "WRITES: hides the current card until tomorrow (skip for today); returns the next card.",
+          {"card_id": _GUARD, "whole_note": _WHOLE}),
+    _tool("suspend_card", "WRITES: suspends the current card indefinitely (until unsuspend_card); returns the next card.",
+          {"card_id": _GUARD, "whole_note": _WHOLE}),
+    _tool("undo_last_rating", "WRITES: undoes the last change made in Anki (rating, bury, suspend, edit, add, "
+          "move, tags, delete) and returns the current card."),
+    _tool("end_review", "Closes the review and returns Anki to the deck list."),
+    # --- finding and reading
     _tool("search_cards",
-          "Searches the whole collection and returns matching cards (front and back as text, deck, card_id, "
-          "status). Read-only; does not affect the current review. Accepts plain words (all must appear, "
-          "case-insensitive; use * as a wildcard, e.g. 'vertrag*') and Anki search syntax, e.g. "
-          "'deck:\"Obligationenrecht\" Irrtum', 'front:*Schwarm*', 'tag:exam', '\"exact phrase\"', 'a OR b'.",
-          {"query": {"type": "string", "description": "Search terms or Anki search syntax"},
-           "deck": {"type": "string", "description": "Optional: limit to this deck (and its subdecks)"},
-           "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50,
-                     "description": "Maximum number of cards to return"}},
-          ["query"]),
-    _tool("edit_card",
-          "Changes one field of a card's note, e.g. to rename the card (change its front) or fix its back. "
-          "Only after the user confirmed the exact new wording. Plain text; line breaks are kept. The field's "
-          "previous formatting is replaced. Undo with undo_last_rating. Returns the old and new text.",
-          {"card_id": {"type": "integer", "description": "card_id from the current card or from search_cards"},
-           "new_text": {"type": "string", "description": "The complete new content of the field"},
-           "field": {"type": "string", "description": "Field name (see 'fields' in the card). "
-                                                      "Default: the note's first field, usually the front."}},
-          ["card_id", "new_text"]),
-    _tool("undo_last_rating",
-          "Undoes the last action (a rating, suspending, burying or an edit) and returns the current card."),
-    _tool("end_review", "Ends the review and returns Anki to the deck list."),
+          "Read-only. Searches all cards; returns card_id, note_id, deck, front, back, status. Plain words "
+          "(all must match, * as wildcard) or Anki syntax: 'deck:\"X\"', 'tag:exam', 'is:suspended', '\"exact phrase\"', 'a OR b'.",
+          {"query": {"type": "string"}, "deck": {"type": "string", "description": "Optional: only this deck (partial name ok)"},
+           "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50}}, ["query"]),
+    _tool("get_note", "Read-only. Full content of a note: all fields (text and HTML), tags, note type, its cards.",
+          {"note_id": {"type": "integer"}, "card_id": {"type": "integer", "description": "Alternative to note_id"}}),
+    _tool("card_info", "Read-only. Statistics of a card: due date, interval, ease, reviews, lapses (times forgotten).",
+          {"card_id": _CID}, ["card_id"]),
+    _tool("get_note_types", "Read-only. Lists note types with their field names; call before adding notes."),
+    # --- changing the collection
+    _tool("add_note", "WRITES: creates one note. Refuses (and reports) a duplicate instead of adding it.",
+          _NOTE["properties"], ["deck", "note_type", "fields"]),
+    _tool("add_notes", "WRITES: creates several notes at once (max 100); reports added/duplicate/error per note.",
+          {"notes": {"type": "array", "items": _NOTE},
+           "deck": {"type": "string", "description": "Default deck for notes without one"},
+           "note_type": {"type": "string", "description": "Default note type for notes without one"}}, ["notes"]),
+    _tool("edit_card", "WRITES: replaces the text of one field of a card's note (e.g. rename the front). Plain text.",
+          {"card_id": _CID, "new_text": {"type": "string"},
+           "field": {"type": "string", "description": "Field name; default: first field"}}, ["card_id", "new_text"]),
+    _tool("create_deck", "WRITES: creates a deck; subdecks with '::', e.g. 'Law::Contracts'. Reports if it exists.",
+          {"name": {"type": "string"}}, ["name"]),
+    _tool("move_cards", "WRITES: moves cards to another existing deck.",
+          {"card_ids": _CIDS, "deck": {"type": "string"}}, ["card_ids", "deck"]),
+    _tool("add_tags", "WRITES: adds tags to notes.", {"note_ids": _NIDS, "tags": _TAGS}, ["note_ids", "tags"]),
+    _tool("remove_tags", "WRITES: removes tags from notes.", {"note_ids": _NIDS, "tags": _TAGS}, ["note_ids", "tags"]),
+    _tool("unsuspend_card", "WRITES: unsuspends cards (find them with search_cards 'is:suspended').",
+          {"card_ids": _CIDS}, ["card_ids"]),
+    _tool("delete_notes", "WRITES, DESTRUCTIVE: deletes notes and all their cards. Refused unless confirm is true, "
+          "which you may only set after the user explicitly agreed to delete these notes.",
+          {"note_ids": _NIDS, "confirm": {"type": "boolean", "default": False}}, ["note_ids"]),
+    _tool("sync", "WRITES: syncs the collection with AnkiWeb (as Anki's Sync button); waits until done."),
 ]
 
 

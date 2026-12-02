@@ -39,25 +39,38 @@ Try it: *"Let's study my Spanish deck."*
   Tokens are stored only as hashes.
 - **New…** next to the passphrase creates a new one and signs out every connected Claude account.
 - **Turn off** under *Internet access* removes the public address immediately.
-- Claude can only do what the ten tools allow: list decks, start/end a review, read the current card,
-  rate, suspend or bury it, search cards, change the text of a card, undo the last action. It cannot
-  delete cards or notes, and it only changes a card's text after you confirmed the new wording
-  (fields with images or audio are left alone; undo restores the old text).
+- Claude can only do what the 22 tools below allow. Read-only tools never change anything. Tools
+  that change your collection are marked "WRITES" for Claude, and Claude is told to ask you before
+  using them (except rating, burying and suspending during a review). **Deleting notes** is refused
+  unless Claude passes an explicit confirmation, which it may only do after you said yes to deleting
+  exactly those notes. Almost every change can be reverted right afterwards with "undo that".
+  Fields with images or audio are never overwritten by `edit_card`.
 
 ## Tools
 
-| Tool | Purpose |
-|---|---|
-| `list_decks` | Decks with cards due today |
-| `start_review(deck)` | Start a review; returns the first card |
-| `get_current_card` | Front and back separately, plus the intervals of the four buttons |
-| `rate_card(ease, card_id)` | 1 Again, 2 Hard, 3 Good, 4 Easy; returns the next card |
-| `suspend_card(card_id, whole_note)` | Suspend the card (hidden until you unsuspend it in Anki's browser); returns the next card |
-| `bury_card(card_id, whole_note)` | Bury the card until tomorrow; returns the next card |
-| `search_cards(query, deck, limit)` | Search the whole collection (plain words or Anki search syntax); read-only |
-| `edit_card(card_id, new_text, field)` | Change one field of a card, e.g. rename its front; asks you first |
-| `undo_last_rating` | Undo the last rating, suspend, bury or edit |
-| `end_review` | Back to the deck list |
+| Tool | Writes? | Purpose |
+|---|---|---|
+| `list_decks` | – | Decks with cards due today |
+| `start_review(deck)` | – | Open the review of a deck; returns the first card |
+| `get_current_card` | – | Front and back separately, plus the intervals of the four buttons |
+| `rate_card(ease, card_id)` | yes | 1 Again, 2 Hard, 3 Good, 4 Easy; returns the next card |
+| `bury_card(card_id, whole_note)` | yes | Hide the card until tomorrow; returns the next card |
+| `suspend_card(card_id, whole_note)` | yes | Suspend the card until it is unsuspended; returns the next card |
+| `undo_last_rating` | yes | Undo the last change (rating, bury, suspend, edit, add, move, tags, delete) |
+| `end_review` | – | Back to the deck list |
+| `search_cards(query, deck, limit)` | – | Search the whole collection (plain words or Anki search syntax) |
+| `get_note(note_id or card_id)` | – | All fields, tags, note type and cards of a note |
+| `card_info(card_id)` | – | Due date, interval, ease, reviews, lapses of a card |
+| `get_note_types` | – | Note types and their field names |
+| `add_note(deck, note_type, fields, tags)` | yes | Create a note; a duplicate is reported instead of added |
+| `add_notes(notes, deck, note_type)` | yes | Create up to 100 notes; result per note (added / duplicate / error) |
+| `edit_card(card_id, new_text, field)` | yes | Replace the text of one field, e.g. rename the front |
+| `create_deck(name)` | yes | Create a deck or subdeck (`Parent::Child`) |
+| `move_cards(card_ids, deck)` | yes | Move cards to another deck |
+| `add_tags(note_ids, tags)` / `remove_tags(...)` | yes | Add or remove tags |
+| `unsuspend_card(card_ids)` | yes | Unsuspend cards |
+| `delete_notes(note_ids, confirm)` | yes | Delete notes and their cards; refused without `confirm: true` |
+| `sync` | yes | Sync with AnkiWeb, like Anki's Sync button |
 
 ## Troubleshooting
 
