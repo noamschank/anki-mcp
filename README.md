@@ -1,93 +1,65 @@
-# Anki MCP connector
+# Claude Connector for Anki
 
-A self-hosted remote MCP server that lets Claude quiz you on your Anki cards, including in voice chat
-on your phone. It wraps [AnkiConnect](https://ankiweb.net/shared/info/2055492159) on the laptop and is
-reachable through a Cloudflare Tunnel at `https://anki.noamschank.com/mcp`.
+Study your Anki cards with Claude, including **voice chat in the Claude phone app**: Claude reads you
+the front, waits for your answer, tells you the back and rates the card the way you say. It can also
+search your cards, create and edit notes, manage tags and decks, and sync with AnkiWeb – 22 tools in all.
 
-> **Want to use this yourself?** Use the **Anki add-on** in [`anki-addon/`](anki-addon/README.md):
-> no Python, no domain, no Cloudflare – just the add-on plus the free Tailscale app.
-> The rest of this README describes the original self-hosted setup.
+## Two ways to run it
+
+| | [Cloud version](cloud/README.md) | [Anki add-on](anki-addon/README.md) |
+|---|---|---|
+| Your computer | can be **off** | must be on, with Anki open |
+| Runs on | a small server at Fly.io | your computer, inside Anki |
+| Your cards | a copy on the server, synced through **AnkiWeb** | your Anki directly |
+| Cost | about $1–2 a month (Fly.io, credit card) | free |
+| Also needs | an AnkiWeb account | the free Tailscale app |
+| Setup | a few terminal commands, once | install the add-on, press two buttons |
+| Pictures/audio | not copied (Claude says "[image]") | – (voice chat cannot show them either way) |
+
+Both use the same connector code and tools; you add either one in Claude under Settings → Connectors →
+*Add custom connector*, and log in with a passphrase.
 
 ```
-Claude (phone/web) ──HTTPS──> Cloudflare (WAF) ──tunnel──> cloudflared ──> anki-mcp :8790 ──> AnkiConnect :8765 ──> Anki
+Cloud:   Claude ──HTTPS──> Fly.io server (connector + own collection) <──sync──> AnkiWeb <──> your devices
+Add-on:  Claude ──HTTPS──> Tailscale Funnel ──> your computer: Anki + add-on
 ```
 
 ## Tools
 
-| Tool | Purpose |
+| Group | Tools |
 |---|---|
-| `list_decks` | Decks with cards due today (new / learning / review) |
-| `start_review(deck)` | Start a review; returns the first card |
-| `get_current_card` | Current card: `front` and `back` separately, plus the intervals of the four buttons |
-| `rate_card(ease, card_id)` | 1 Again, 2 Hard, 3 Good, 4 Easy; returns the next card right away |
-| `undo_last_rating` | Undo the last rating |
-| `end_review` | Back to the deck list |
+| Reviewing | `list_decks`, `start_review`, `get_current_card`, `rate_card`, `bury_card`, `suspend_card`, `undo_last_rating`, `end_review` |
+| Finding | `search_cards`, `get_note`, `card_info`, `get_note_types` |
+| Changing | `add_note`, `add_notes`, `edit_card`, `create_deck`, `move_cards`, `add_tags`, `remove_tags`, `unsuspend_card`, `delete_notes`, `sync` |
 
-Example in voice chat: "Let's study Vocabulaire." Claude reads the front, waits for your answer, tells
-you the back and rates the card the way you say ("good", "again", …).
+Tools that change the collection are marked as writing for Claude, which is told to ask before using them
+(except rating, burying and suspending during a review). `delete_notes` is refused unless Claude passes an
+explicit confirmation after you agreed. Details: [tool table](anki-addon/README.md#tools).
 
 ## Security
 
-- **OAuth 2.1 with Dynamic Client Registration and PKCE**, which claude.ai custom connectors support on every plan.
-  Only clients with Claude's callback `https://claude.ai/api/mcp/auth_callback` may register.
-- A `/login` page protected by a random passphrase (~129 bits); 5 failed attempts lock it for 15 minutes.
-- Access tokens last 1 h; refresh tokens last 90 days and rotate on every use. Tokens are stored only as SHA-256 hashes.
-- A Cloudflare WAF rule allows `/mcp` only from Anthropic's network (`160.79.104.0/21`, `2607:6bc0::/48`).
-- The server listens on `127.0.0.1` only; AnkiConnect stays local.
+- Login with **OAuth 2.1** (dynamic client registration, PKCE), which Claude's custom connectors support
+  on every plan. Only Claude's own callback address can register.
+- The login page asks for a random **passphrase** (125 bits); 5 wrong attempts lock it for 15 minutes.
+- Access tokens last 1 hour; refresh tokens rotate on every use; tokens are stored only as hashes.
+- Cloud version: your AnkiWeb password is sent to AnkiWeb once and not stored (only AnkiWeb's access key);
+  the server never uploads a whole collection to AnkiWeb.
 
-## Installation (current setup)
+## Repository
 
-| What | Where |
+| Folder | What |
 |---|---|
-| Code | `~/Library/Application Support/anki-mcp/app` (a clone of this repo) |
-| Configuration (`config.json`) and OAuth state | `~/Library/Application Support/anki-mcp/` (readable only by you) |
-| Passphrase | macOS Keychain, service `anki-mcp` |
-| Tunnel token | `~/.cloudflared/anki-mcp.token` |
-| Logs | `~/Library/Logs/anki-mcp/server.log`, `tunnel.log` |
-| Autostart | `~/Library/LaunchAgents/com.noamschank.anki-mcp.plist`, `…anki-tunnel.plist`, `…anki-app.plist` |
+| `anki-addon/` | the add-on (`claude_connector/`), its tests and `build.sh` |
+| `cloud/` | the cloud version: `cloud_app.py`, `Dockerfile`, `fly.toml.example` |
+| `docs/` | the [original self-hosted setup](docs/legacy-self-hosted.md) (retired; code in `src/`, `deploy/`) |
 
-Setting it up again on another Mac:
-
-```bash
-git clone https://github.com/noamschank/anki-mcp "$HOME/Library/Application Support/anki-mcp/app"
-cd "$HOME/Library/Application Support/anki-mcp/app"
-uv sync
-uv run anki-mcp init --public-url https://anki.noamschank.com
-```
-
-Then copy the three LaunchAgents from `deploy/` to `~/Library/LaunchAgents/` (adjust the paths), load each
-with `launchctl bootstrap gui/$UID <file>`, and save the tunnel token from the Cloudflare dashboard
-(Zero Trust → Networks → Tunnels → `anki-mcp`) to `~/.cloudflared/anki-mcp.token`.
-
-Cloudflare: zone `noamschank.com` (Free plan). The GitHub Pages records are set to "DNS only"; the tunnel
-route is `anki.noamschank.com` → `http://127.0.0.1:8790`. DNS backup from before the move:
-`docs/dns-backup-2026-12-01.txt`.
-
-## Adding the connector in Claude
-
-1. claude.ai → Settings → Connectors → **Add custom connector**.
-2. Name `Anki`, URL `https://anki.noamschank.com/mcp`, OAuth: register automatically.
-3. Connect → login page → paste the passphrase:
-   ```bash
-   security find-generic-password -s anki-mcp -w | pbcopy
-   ```
-4. The connector is then also available in the phone app.
-
-## Changing the passphrase
+The cloud version reuses the add-on's `server.py` (MCP + OAuth) and `anki_bridge.py` (tools); only the
+review flow without an Anki window and the AnkiWeb sync live in `cloud/cloud_app.py`.
+Tests run on macOS, Windows and Linux for every change:
 
 ```bash
-cd "$HOME/Library/Application Support/anki-mcp/app"
-uv run anki-mcp init --public-url https://anki.noamschank.com
-launchctl kickstart -k gui/$UID/com.noamschank.anki-mcp
-```
-
-This signs out every existing Claude connection; reconnect the connector in Claude afterwards.
-
-## Updating
-
-```bash
-cd "$HOME/Library/Application Support/anki-mcp/app" && git pull && uv sync
-launchctl kickstart -k gui/$UID/com.noamschank.anki-mcp
+python -m unittest discover -s anki-addon/tests                                   # no Anki needed
+uv run --python 3.13 --with anki==26.9.5 python -m unittest discover -s cloud     # cloud version
 ```
 
 ## Development: never open the live collection directly
@@ -112,17 +84,3 @@ To get a copy of the collection for testing:
 - quit Anki completely first, then copy `collection.anki2` together with its `-wal` file.
 
 The cloud version is not affected: it has its own collection on the server volume (`DATA_DIR`).
-
-## Troubleshooting
-
-- **The laptop must be awake and Anki open.** While the laptop sleeps, the connector is gone. System Settings →
-  Battery → Options → "Prevent automatic sleeping on power adapter when the display is off".
-- Status: `launchctl list | grep noamschank` (a PID and exit code 0 mean it is running).
-- Locally: `curl localhost:8790/health` → `{"ok":true,"anki":true}`; `anki:false` means Anki/AnkiConnect is not running.
-- Publicly: `curl https://anki.noamschank.com/health`.
-- Restart: `launchctl kickstart -k gui/$UID/com.noamschank.anki-mcp` or `…anki-tunnel`.
-- Logs: `tail -f ~/Library/Logs/anki-mcp/*.log`.
-- "Gui review is not currently active": a dialog is open in Anki or no review is running → call `start_review` again.
-- From the laptop, `POST /mcp` returns 403 on purpose (the WAF only lets Anthropic through).
-- A network whose DNS still has the old nameservers cached (e.g. the university Wi-Fi right after the move)
-  may not find `anki.noamschank.com` for a while. Claude is unaffected; for the one-time login, use another network.

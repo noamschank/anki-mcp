@@ -255,7 +255,8 @@ class CloudBridge(AnkiBridge):
             col = self._col()
             # Answer time for Anki's statistics: since the card was first shown, at most a minute.
             card.timer_started = max(self.shown.pop(card.id, time.time()), time.time() - 60)
-            col.sched.answer_card(col.sched.build_answer(card=card, states=states, rating=ease))
+            # Anki's CardAnswer ratings are 0-based (AGAIN=0 … EASY=3); the buttons are 1-4.
+            col.sched.answer_card(col.sched.build_answer(card=card, states=states, rating=ease - 1))
             self._notify(None)
             out: Dict[str, Any] = {"rated": {"card_id": card.id, "ease": ease, "label": EASE_NAMES[ease]}}
             nxt = self._current()
