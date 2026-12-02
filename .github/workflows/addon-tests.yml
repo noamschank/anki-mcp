@@ -19,6 +19,11 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
         python: ["3.9", "3.13"]   # oldest and newest Python bundled with supported Anki versions
+        exclude:                  # GitHub's current Linux/macOS images no longer provide Python 3.9
+          - os: ubuntu-latest
+            python: "3.9"
+          - os: macos-latest
+            python: "3.9"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
