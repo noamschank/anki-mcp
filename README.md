@@ -90,6 +90,29 @@ cd "$HOME/Library/Application Support/anki-mcp/app" && git pull && uv sync
 launchctl kickstart -k gui/$UID/com.noamschank.anki-mcp
 ```
 
+## Development: never open the live collection directly
+
+While Anki is running, **never open `Anki2/<profile>/collection.anki2` with anything but Anki itself**:
+not with the `sqlite3` CLI (not even `.backup`, `PRAGMA quick_check` or `-readonly`), not with a
+second `anki.collection.Collection`, not with any other SQLite tool. Go through AnkiConnect or the
+add-on's `AnkiBridge` only.
+
+Why: Anki opens the collection with `locking_mode=exclusive` and a WAL journal. It keeps the WAL
+index in its own memory instead of the shared `-shm` file, so another process that opens the file
+cannot see Anki's state, and the two corrupt each other. On 2 Dec 2026 a single
+`sqlite3 collection.anki2 ".backup …"` run while Anki was open (to get test data for the cloud
+version) left the collection with zeroed pages and "database disk image is malformed". Anki kept
+working from memory for hours and only failed when the profile was reopened; the backups it made
+in the meantime were broken too.
+
+To get a copy of the collection for testing:
+
+- take the newest backup from `Anki2/<profile>/backups/*.colpkg` and restore it into a scratch
+  folder with `anki._backend.RustBackend().import_collection_package(...)`, or
+- quit Anki completely first, then copy `collection.anki2` together with its `-wal` file.
+
+The cloud version is not affected: it has its own collection on the server volume (`DATA_DIR`).
+
 ## Troubleshooting
 
 - **The laptop must be awake and Anki open.** While the laptop sleeps, the connector is gone. System Settings →
