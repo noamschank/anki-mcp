@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 from aqt import gui_hooks, mw
 from aqt.qt import (QApplication, QDesktopServices, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-                    QPushButton, QUrl, QVBoxLayout, qconnect)
+                    QPushButton, Qt, QUrl, QVBoxLayout, qconnect)
 from aqt.utils import tooltip
 
 from . import funnel
@@ -171,8 +171,12 @@ class ConnectorDialog(QDialog):
     def _show_status(self, st: dict, active: Optional[bool]) -> None:
         self._active = bool(active)
         if not st.get("installed"):
-            self.ts_label.setText('Install Tailscale (free) from <a href="https://tailscale.com/download">'
-                                  'tailscale.com/download</a>, sign in, then press Refresh.')
+            if funnel.in_flatpak():
+                self.ts_label.setText("This Anki runs as a Flatpak, which cannot reach Tailscale. Please install "
+                                      'Anki from <a href="https://apps.ankiweb.net">apps.ankiweb.net</a> instead.')
+            else:
+                self.ts_label.setText('Install Tailscale (free) from <a href="https://tailscale.com/download">'
+                                      'tailscale.com/download</a>, sign in, then press Refresh.')
             self.url_edit.setText("")
             return
         if not st.get("running") or not st.get("dns_name"):
@@ -203,6 +207,15 @@ class ConnectorDialog(QDialog):
                 self.funnel_label.setText('Tailscale asks you to allow Funnel once: <a href="%s">open this link</a>, '
                                           'approve, then press "Turn on" again.' % res["approve_url"])
                 QDesktopServices.openUrl(QUrl(res["approve_url"]))
+                self.funnel_btn.setEnabled(True)
+                return
+            if res.get("operator_cmd"):
+                self.funnel_label.setText(
+                    "Linux needs a one-time permission. Open a terminal, run the command below "
+                    "(it asks for your computer password), then press the button again:<br><code>%s</code>"
+                    % res["operator_cmd"])
+                self.funnel_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+                                                          | Qt.TextInteractionFlag.LinksAccessibleByMouse)
                 self.funnel_btn.setEnabled(True)
                 return
             if not res.get("ok"):

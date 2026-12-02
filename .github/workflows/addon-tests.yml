@@ -1,0 +1,63 @@
+name: Add-on tests
+
+on:
+  push:
+    paths: ["anki-addon/**", ".github/workflows/addon-tests.yml"]
+  pull_request:
+    paths: ["anki-addon/**", ".github/workflows/addon-tests.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+        python: ["3.9", "3.13"]   # oldest and newest Python bundled with supported Anki versions
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Compile all add-on files
+        run: python -m compileall -q anki-addon/claude_connector
+      - name: Unit tests
+        run: python -m unittest discover -s anki-addon/tests -v
+
+  tailscale-cli:
+    # Installs the real Tailscale (not signed in) and checks that the add-on finds and runs its CLI.
+    name: Tailscale CLI on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Tailscale (Linux)
+        if: runner.os == 'Linux'
+        run: curl -fsSL https://tailscale.com/install.sh | sh
+      - name: Install Tailscale (Windows)
+        if: runner.os == 'Windows'
+        run: choco install tailscale -y --no-progress
+      - name: Add-on finds and runs the CLI
+        shell: python
+        run: |
+          import sys, json
+          sys.path.insert(0, "anki-addon/claude_connector")
+          import funnel
+          exe = funnel.cli()
+          print("cli:", exe)
+          assert exe, "Tailscale CLI not found"
+          st = funnel.status()
+          print(json.dumps(st, indent=1))
+          assert st["installed"] and "error" not in st, st
+          print("funnel_active:", funnel.funnel_active(8767))
