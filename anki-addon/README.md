@@ -5,8 +5,10 @@ the front, you answer, it tells you the back and rates the card the way you say.
 
 No Python, no command line, no domain. You need:
 
-- **Anki** (desktop, version 23.10 or newer) on a **Mac** that stays awake while you study.
-  Windows and Linux are not tested yet.
+- **Anki** (desktop, version 23.10 or newer) on a computer that stays awake while you study.
+  **Tested on Mac.** Windows and Linux are **experimental**: the add-on is built and automatically
+  tested for them, but not yet tried on a real Windows or Linux computer. If you try it there,
+  please [report how it went](https://github.com/noamschank/anki-mcp/issues).
 - **Tailscale** (free) to make the connector reachable for Claude
 - A **Claude** plan that supports custom connectors
 
@@ -20,6 +22,9 @@ No Python, no command line, no domain. You need:
 3. In Anki open **Tools → Claude Connector…**
    - Press **Turn on** under *Internet access*. The very first time, Tailscale opens a page asking you
      to allow Funnel; approve it and press **Turn on** again.
+     *Linux only:* if the window asks for a one-time permission, open a terminal, run the command it
+     shows (`sudo tailscale set --operator=$USER`, asks for your computer password) and press
+     **Turn on** again.
    - Copy the **URL** (it looks like `https://your-computer.tail1234.ts.net/mcp`).
 4. In Claude (claude.ai in a browser): **Settings → Connectors → Add custom connector**.
    Name it `Anki`, paste the URL, leave the advanced settings empty, press **Add**, then **Connect**.
@@ -75,8 +80,14 @@ Try it: *"Let's study my Spanish deck."*
 ## Troubleshooting
 
 - **Claude says the connector is unreachable:** is the computer awake, Anki open, and Tailscale running?
-  Check Tools → Claude Connector (press Refresh). To stop the computer from sleeping on a Mac:
-  System Settings → Battery → Options → *Prevent automatic sleeping on power adapter when the display is off*.
+  Check Tools → Claude Connector (press Refresh). To keep the computer awake:
+  - *Mac:* System Settings → Battery → Options → *Prevent automatic sleeping on power adapter when the
+    display is off*.
+  - *Windows:* Settings → System → Power & battery → Screen and sleep → *When plugged in, put my device
+    to sleep after* → **Never**.
+  - *Linux:* in your desktop's power settings, turn off automatic suspend.
+- **Linux: "Tailscale is not installed" although it is:** your Anki is probably the Flatpak version,
+  which cannot reach other programs. Install Anki from [apps.ankiweb.net](https://apps.ankiweb.net) instead.
 - **"Port 8767 is busy":** change the port in Tools → Add-ons → Claude Connector → Config, restart Anki,
   then press Turn off / Turn on in the Claude Connector window.
 - **Something went wrong and you want to see what happened:** the add-on keeps a request log
@@ -87,5 +98,8 @@ Try it: *"Let's study my Spanish deck."*
 ## Building from source
 
 ```bash
-./anki-addon/build.sh   # creates anki-addon/dist/claude_connector.ankiaddon
+./anki-addon/build.sh                              # creates anki-addon/dist/claude_connector.ankiaddon
+python -m unittest discover -s anki-addon/tests    # tests, no Anki needed
 ```
+
+The tests run automatically on macOS, Windows and Linux (Python 3.9 and 3.13) for every change.
