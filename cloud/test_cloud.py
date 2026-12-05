@@ -78,6 +78,39 @@ class CloudBridgeTest(unittest.TestCase):
         self.assertIn("error", self.b.tool_delete_notes([nid]))
         self.assertEqual(self.b.tool_delete_notes([nid], confirm=True)["deleted_cards"], 1)
 
+    def test_preferences(self):
+        s = self.b.tool_get_study_settings()
+        self.assertTrue(s["anki_version"])
+        self.assertEqual(s["preferences"]["next_day_starts_at_hour"], 4)
+        r = self.b.tool_set_preferences({"timebox_minutes": 20, "next_day_starts_at_hour": 5, "fsrs": True})
+        self.assertEqual(r["changed"]["timebox_minutes"], {"from": 0, "to": 20})
+        p = self.b.tool_get_study_settings()["preferences"]
+        self.assertEqual((p["timebox_minutes"], p["next_day_starts_at_hour"], p["fsrs"]), (20, 5, True))
+        self.assertIn("error", self.b.tool_set_preferences({"next_day_starts_at_hour": 30}))
+        self.assertIn("error", self.b.tool_set_preferences({"colour": "red"}))
+
+    def test_deck_options_shared_preset(self):
+        self.b.tool_create_deck("Other")
+        s = self.b.tool_get_study_settings("Test::Sub")
+        self.assertEqual(s["deck_options"]["learning_steps"], ["1m", "10m"])
+        self.assertIn("Other", s["preset_also_used_by"]["top_level_decks"])
+        r = self.b.tool_set_deck_options("Test::Sub", {"new_cards_per_day": 7, "learning_steps": "1m 1h 1d",
+                                                       "new_cards_order": "before_reviews"})
+        self.assertIn("Other", r["also_affected_decks"]["top_level_decks"])
+        self.assertEqual(self.b.tool_get_study_settings("Other")["deck_options"]["new_cards_per_day"], 7)
+        # only this deck: gets its own preset, the other deck keeps its value
+        r = self.b.tool_set_deck_options("sub", {"new_cards_per_day": 3}, only_this_deck=True)
+        self.assertIn("own preset", r["note"])
+        self.assertEqual(self.b.tool_get_study_settings("Other")["deck_options"]["new_cards_per_day"], 7)
+        s = self.b.tool_get_study_settings("Test::Sub")
+        self.assertEqual(s["deck_options"]["new_cards_per_day"], 3)
+        self.assertEqual(s["deck_options"]["learning_steps"], ["1m", "1h", "1d"])
+        self.assertEqual(s["deck_options"]["new_cards_order"], "before_reviews")
+        # validation
+        self.assertIn("error", self.b.tool_set_deck_options("Test::Sub", {"desired_retention": 1.5}))
+        self.assertIn("error", self.b.tool_set_deck_options("Test::Sub", {"wrong": 1}))
+        self.assertIn("error", self.b.tool_set_deck_options("Nope", {"new_cards_per_day": 1}))
+
     def test_sync_without_ankiweb(self):
         self.assertIn("not connected", self.b.tool_sync()["status"])
 

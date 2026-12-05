@@ -2,7 +2,8 @@
 
 Study your Anki cards with Claude, including **voice chat in the Claude phone app**: Claude reads you
 the front, waits for your answer, tells you the back and rates the card the way you say. It can also
-search your cards, create and edit notes, manage tags and decks, and sync with AnkiWeb – 22 tools in all.
+search your cards, create and edit notes, manage tags and decks, change your study settings and sync
+with AnkiWeb – 25 tools in all.
 
 ## Two ways to run it
 
@@ -31,6 +32,7 @@ Add-on:  Claude ──HTTPS──> Tailscale Funnel ──> your computer: Anki 
 | Reviewing | `list_decks`, `start_review`, `get_current_card`, `rate_card`, `bury_card`, `suspend_card`, `undo_last_rating`, `end_review` |
 | Finding | `search_cards`, `get_note`, `card_info`, `get_note_types` |
 | Changing | `add_note`, `add_notes`, `edit_card`, `create_deck`, `move_cards`, `add_tags`, `remove_tags`, `unsuspend_card`, `delete_notes`, `sync` |
+| Settings | `get_study_settings`, `set_preferences`, `set_deck_options` |
 
 Tools that change the collection are marked as writing for Claude, which is told to ask before using them
 (except rating, burying and suspending during a review). `delete_notes` is refused unless Claude passes an
