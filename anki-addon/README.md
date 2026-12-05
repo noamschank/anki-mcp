@@ -44,11 +44,12 @@ Try it: *"Let's study my Spanish deck."*
   Tokens are stored only as hashes.
 - **New…** next to the passphrase creates a new one and signs out every connected Claude account.
 - **Turn off** under *Internet access* removes the public address immediately.
-- Claude can only do what the 22 tools below allow. Read-only tools never change anything. Tools
+- Claude can only do what the 25 tools below allow. Read-only tools never change anything. Tools
   that change your collection are marked "WRITES" for Claude, and Claude is told to ask you before
   using them (except rating, burying and suspending during a review). **Deleting notes** is refused
   unless Claude passes an explicit confirmation, which it may only do after you said yes to deleting
-  exactly those notes. Almost every change can be reverted right afterwards with "undo that".
+  exactly those notes. Almost every change can be reverted right afterwards with "undo that"; changed deck options are
+  reverted by setting the old values again (Claude gets them back after every change).
   Fields with images or audio are never overwritten by `edit_card`.
 
 ## Tools
@@ -76,6 +77,9 @@ Try it: *"Let's study my Spanish deck."*
 | `unsuspend_card(card_ids)` | yes | Unsuspend cards |
 | `delete_notes(note_ids, confirm)` | yes | Delete notes and their cards; refused without `confirm: true` |
 | `sync` | yes | Sync with AnkiWeb, like Anki's Sync button |
+| `get_study_settings(deck)` | – | Global preferences and a deck's options (and which decks share its preset) |
+| `set_preferences(settings)` | yes | Change global preferences: next day starts at, learn-ahead limit, timebox, FSRS, … |
+| `set_deck_options(deck, settings, only_this_deck)` | yes | Change a deck's options: new cards/day, reviews/day, steps, intervals, retention, burying, leeches |
 
 ## Troubleshooting
 

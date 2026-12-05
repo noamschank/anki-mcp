@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlencode, urlparse
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 SCOPE = "anki"
 ACCESS_TTL = 60 * 60
 REFRESH_TTL = 90 * 24 * 60 * 60
@@ -49,7 +49,9 @@ suspend_card (ask first if it is unclear which one they mean).
 Read-only tools can be used freely. Before any tool marked WRITES other than rating, burying or
 suspending during a review, say briefly what you will change and get the user's OK. delete_notes
 needs an explicit yes from the user for exactly those notes. To add notes, check the field names with
-get_note_types first. Everything can be undone with undo_last_rating right afterwards.
+get_note_types first. Most changes can be undone with undo_last_rating right afterwards (deck options cannot: set the old
+values again). For study settings, read them with get_study_settings first, say what you will change
+(and, for deck options, which decks share the preset), and get the user's OK.
 search_cards finds cards on a topic (e.g. "are there other cards about this?"); it does not change
 anything and does not disturb the running review. Summarise the hits briefly instead of reading them all.
 edit_card changes the text of a card (e.g. to rename it or fix a mistake). Before calling it, tell
@@ -176,6 +178,27 @@ TOOLS = [
           "which you may only set after the user explicitly agreed to delete these notes.",
           {"note_ids": _NIDS, "confirm": {"type": "boolean", "default": False}}, ["note_ids"]),
     _tool("sync", "WRITES: syncs the collection with AnkiWeb (as Anki's Sync button); waits until done."),
+    # --- study settings
+    _tool("get_study_settings",
+          "Read-only. Anki's global study preferences, and with a deck: that deck's options preset "
+          "(new cards/day, reviews/day, steps, intervals, retention, burying, leeches) and which other decks share it.",
+          {"deck": {"type": "string", "description": "Optional deck whose options to show"}}),
+    _tool("set_preferences",
+          "WRITES: changes Anki's global study preferences for the whole collection. Keys: next_day_starts_at_hour, "
+          "learn_ahead_limit_minutes, timebox_minutes, show_remaining_due_counts, show_intervals_on_buttons, "
+          "load_balancer, fsrs. Returns old and new values.",
+          {"settings": {"type": "object", "description": "e.g. {\"timebox_minutes\": 20}"}}, ["settings"]),
+    _tool("set_deck_options",
+          "WRITES: changes a deck's options preset. Keys: new_cards_per_day, maximum_reviews_per_day, learning_steps, "
+          "relearning_steps, graduating_interval_days, easy_interval_days, maximum_interval_days, desired_retention, "
+          "new_cards_order, bury_new_siblings, bury_review_siblings, bury_interday_learning_siblings, leech_threshold, "
+          "leech_action. A preset can be shared by several decks: check with get_study_settings first and, if it is "
+          "shared, ask whether to change all of them or only this deck (only_this_deck: true). Not undoable: to "
+          "revert, set the returned old values again.",
+          {"deck": {"type": "string"}, "settings": {"type": "object", "description": "e.g. {\"new_cards_per_day\": 10}"},
+           "only_this_deck": {"type": "boolean", "default": False,
+                              "description": "Give this deck its own copy of the preset first"}},
+          ["deck", "settings"]),
 ]
 
 

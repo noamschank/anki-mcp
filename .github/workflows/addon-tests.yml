@@ -1,10 +1,10 @@
-name: Add-on tests
+name: Tests
 
 on:
   push:
-    paths: ["anki-addon/**", ".github/workflows/addon-tests.yml"]
+    paths: ["anki-addon/**", "cloud/**", ".github/workflows/addon-tests.yml"]
   pull_request:
-    paths: ["anki-addon/**", ".github/workflows/addon-tests.yml"]
+    paths: ["anki-addon/**", "cloud/**", ".github/workflows/addon-tests.yml"]
   workflow_dispatch:
 
 permissions:
@@ -66,3 +66,15 @@ jobs:
           print(json.dumps(st, indent=1))
           assert st["installed"] and "error" not in st, st
           print("funnel_active:", funnel.funnel_active(8767))
+
+  cloud:
+    # The cloud version with the real Anki package, on a fresh empty collection.
+    name: Cloud version (Linux, Anki 26.9.5)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install anki==26.9.5
+      - run: python -m unittest discover -s cloud -v
