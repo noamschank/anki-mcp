@@ -86,3 +86,11 @@ To get a copy of the collection for testing:
 - quit Anki completely first, then copy `collection.anki2` together with its `-wal` file.
 
 The cloud version is not affected: it has its own collection on the server volume (`DATA_DIR`).
+
+## License
+
+Copyright (C) 2026 Noam Schank. This program is free software: you can redistribute it and/or
+modify it under the terms of the [GNU Affero General Public License](LICENSE) as published by the
+Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+It builds on [Anki](https://github.com/ankitects/anki), which is licensed under the AGPL-3.0 or later.
+This project is not affiliated with or endorsed by Ankitects or Anthropic.

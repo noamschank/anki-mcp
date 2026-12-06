@@ -5,6 +5,7 @@ description = "Remote MCP server that exposes Anki reviews to Claude through Ank
 authors = [
     { name = "Noam Schank", email = "346869550+noamschank@users.noreply.github.com" }
 ]
+license = "AGPL-3.0-or-later"
 requires-python = ">=3.13"
 dependencies = [
     "httpx>=0.29.0",
