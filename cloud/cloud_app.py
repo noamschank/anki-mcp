@@ -1,37 +1,47 @@
 """Cloud version of the Claude Connector: runs on a small server (e.g. Fly.io) without Anki desktop.
 
-It keeps its own copy of the collection, synced with AnkiWeb, so the user's computer can stay off.
+It keeps its own copy of the collection, so the user's computer can stay off. The cards reach the
+user's devices through Anki's own sync server (`python -m anki.syncserver`), which runs next to the
+connector on the same machine; the user points Anki desktop and the phone apps at it instead of
+AnkiWeb. This server never talks to AnkiWeb: AnkiWeb's terms allow only the official clients.
+
 The MCP/OAuth server and most tools are shared with the add-on (server.py, anki_bridge.py); only the
-review flow (no Anki window here) and syncing are specific to this file.
+review flow (no Anki window here), the sync server and syncing are specific to this file.
 
 Environment:
   DATA_DIR              where the collection and state live (a persistent volume), default ./data
   PORT                  listening port, default 8080
   PUBLIC_HOST           public host name, e.g. my-anki.fly.dev (requests for other hosts are refused)
-  CONNECTOR_PASSPHRASE  passphrase for logging in from Claude (and for the AnkiWeb setup page)
+  CONNECTOR_PASSPHRASE  passphrase for logging in from Claude
+  SYNC_USER             "username:password" for the sync server (what the user enters in Anki)
+  SYNC_SERVER_PORT      local port of the sync server, default 8081 (only reachable via the proxy)
 
-Safety rule: this server never uploads a whole collection to AnkiWeb. If AnkiWeb asks for a full
-sync, the server downloads; if AnkiWeb is empty, it does nothing and reports it.
+Requests to /sync/... and /msync/... are passed on to the sync server, so devices use the
+connector's own address (https://<PUBLIC_HOST>/) as their sync server.
+
+Safety rule: the connector's copy never replaces what is on the sync server. If the sync server asks
+for a full sync, the connector downloads; if the sync server is empty, it does nothing and reports
+it (upload from Anki desktop first).
 """
 
 from __future__ import annotations
 
-import html
+import http.client
 import json
 import os
 import signal
+import socket
+import subprocess
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs
+from typing import Any, Dict, Optional, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from anki.collection import Collection  # noqa: E402  (must come before other anki imports)
 from anki.cards import Card  # noqa: E402
-from anki.sync import SyncAuth  # noqa: E402
 
 import anki_bridge  # noqa: E402
 import server  # noqa: E402
@@ -40,6 +50,10 @@ from anki_bridge import EASE_NAMES, AnkiBridge, html_to_text, split_back  # noqa
 DATA_DIR = os.environ.get("DATA_DIR") or os.path.join(HERE, "data")
 SYNC_DELAY = 10  # seconds after the last change before syncing in the background
 STALE_AFTER = 60  # sync before starting a review if the last sync is older than this
+SYNC_PREFIXES = ("/sync/", "/msync/")
+MAX_SYNC_BODY = 300 * 1024 * 1024  # the sync server itself limits uploads (MAX_SYNC_PAYLOAD_MEGS)
+HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
+              "transfer-encoding", "upgrade", "host"}
 
 
 def log(msg: str) -> None:
@@ -47,7 +61,7 @@ def log(msg: str) -> None:
 
 
 class Settings:
-    """Small JSON file with the AnkiWeb access key and the deck under review."""
+    """Small JSON file with the deck under review."""
 
     def __init__(self, path: str):
         self.path = path
@@ -65,11 +79,19 @@ class Settings:
 
 
 class CloudBridge(AnkiBridge):
-    def __init__(self, data_dir: str):
+    def __init__(self, data_dir: str, sync_endpoint: Optional[str] = None, sync_user: Optional[str] = None):
+        """sync_endpoint: base URL of the sync server (e.g. http://127.0.0.1:8081/); sync_user: "name:password"."""
         super().__init__(mw=None)
         os.makedirs(data_dir, exist_ok=True)
         self.lock = threading.RLock()
         self.settings = Settings(os.path.join(data_dir, "cloud.json"))
+        if self.settings.data.pop("auth", None) is not None:
+            # Earlier versions synced with AnkiWeb and kept its access key here. Forget it.
+            self.settings.save()
+            log("removed the stored AnkiWeb access key (AnkiWeb sync is no longer used)")
+        self.sync_endpoint = sync_endpoint
+        self.sync_user = sync_user
+        self._sync_auth: Optional[Any] = None
         self.col = Collection(os.path.join(data_dir, "collection.anki2"))
         self.dirty_since: Optional[float] = None
         self.last_sync = 0.0
@@ -98,35 +120,36 @@ class CloudBridge(AnkiBridge):
         if self.dirty_since is None:
             self.dirty_since = time.time()
 
-    # ---- syncing
+    # ---- syncing (with the local sync server, never AnkiWeb)
     def _auth(self) -> Optional[Any]:
-        a = self.settings.data.get("auth")
-        return SyncAuth(hkey=a["hkey"], endpoint=a.get("endpoint") or None) if a else None
+        if not (self.sync_endpoint and self.sync_user and ":" in self.sync_user):
+            return None
+        if self._sync_auth is None:
+            name, password = self.sync_user.split(":", 1)
+            self._sync_auth = self._col().sync_login(name, password, self.sync_endpoint)
+        return self._sync_auth
 
     def sync(self) -> str:
         """Normal sync; on a full-sync request only ever download. Returns a short status."""
         with self.lock:
             auth = self._auth()
             if not auth:
-                return "not connected to AnkiWeb (open /ankiweb on this server once)"
+                return "not connected: the sync server is not set up (SYNC_USER is missing)"
             col = self._col()
             out = col.sync_collection(auth, sync_media=False)
-            if out.new_endpoint:
-                self.settings.data["auth"]["endpoint"] = out.new_endpoint
-                self.settings.save()
-                auth = self._auth()
             if out.required in (out.NO_CHANGES, out.NORMAL_SYNC):
                 result = "synced"
             elif out.required == out.FULL_UPLOAD:
-                # AnkiWeb is empty. Uploading could replace someone's real collection, so refuse.
-                result = "AnkiWeb has no cards; nothing was uploaded"
-            else:  # FULL_SYNC (conflict) or FULL_DOWNLOAD: take AnkiWeb's version
+                # The sync server is empty. The user's devices hold the real collection, so refuse.
+                result = ("the sync server has no cards yet; nothing was uploaded. Sync from Anki on your "
+                          "computer first and choose Upload")
+            else:  # FULL_SYNC (conflict) or FULL_DOWNLOAD: take the sync server's version
                 col.close_for_full_sync()
                 try:
                     col.full_upload_or_download(auth=auth, server_usn=None, upload=False)
                 finally:
                     col.reopen(after_full_sync=True)
-                result = "downloaded the collection from AnkiWeb (full sync)"
+                result = "downloaded the collection from the sync server (full sync)"
             self.dirty_since = None
             self.last_sync = time.time()
             self.last_sync_result = result
@@ -134,7 +157,7 @@ class CloudBridge(AnkiBridge):
             return result
 
     def sync_if_stale(self) -> None:
-        if self._auth() and (self.dirty_since or time.time() - self.last_sync > STALE_AFTER):
+        if self.sync_endpoint and self.sync_user and (self.dirty_since or time.time() - self.last_sync > STALE_AFTER):
             try:
                 self.sync()
             except Exception as e:
@@ -321,63 +344,126 @@ class CloudBridge(AnkiBridge):
             return {"error": "Sync failed: %s" % e}
 
 
-# --------------------------------------------------------------------------- AnkiWeb setup page
-
-PAGE = """<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Anki connector – AnkiWeb</title>
-<style>body{font-family:-apple-system,system-ui,sans-serif;max-width:26rem;margin:3rem auto;padding:0 1rem}
-input{width:100%%;padding:.6rem;margin:.3rem 0 1rem;font-size:1rem;box-sizing:border-box}
-button{padding:.7rem 1.2rem;font-size:1rem}.msg{background:#f3f3f3;padding:.8rem;border-radius:6px}</style>
-</head><body><h2>Connect to AnkiWeb</h2>%s
-<p>Status: %s</p>
-<form method="post" action="/ankiweb">
-<label>Connector passphrase<input type="password" name="passphrase" autocomplete="off" required></label>
-<label>AnkiWeb e-mail<input type="email" name="username" autocomplete="username" required></label>
-<label>AnkiWeb password<input type="password" name="password" autocomplete="current-password" required></label>
-<button type="submit">Connect and download my collection</button></form>
-<p><small>The password is sent to AnkiWeb once and is not stored; this server keeps only AnkiWeb's
-access key.</small></p></body></html>"""
+# --------------------------------------------------------------------------- sync server
 
 
-def make_routes(bridge: CloudBridge, connector: server.ConnectorServer) -> dict:
-    def status() -> str:
-        a = bridge.settings.data.get("auth")
-        if not a:
-            return "not connected"
-        return "connected as %s; last sync: %s" % (html.escape(a.get("user", "?")),
-                                                    html.escape(bridge.last_sync_result))
+class SyncServer:
+    """Anki's own sync server as a child process, listening on localhost only."""
 
-    def page(h: Any, msg: str = "", code: int = 200) -> None:
-        m = '<p class="msg">%s</p>' % html.escape(msg) if msg else ""
-        h.send(code, PAGE % (m, status()), "text/html")
+    def __init__(self, data_dir: str, user: str, port: int):
+        self.port = port
+        self.endpoint = "http://127.0.0.1:%d/" % port
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CONNECTOR_PASSPHRASE", "SYNC_USER") and not k.startswith("SYNC_USER")}
+        env.update(SYNC_USER1=user, SYNC_BASE=os.path.join(data_dir, "syncserver"),
+                   SYNC_HOST="127.0.0.1", SYNC_PORT=str(port))
+        # Own session: a Ctrl-C/SIGINT for the connector must not stop the sync server before the
+        # connector's final sync; stop() ends it afterwards.
+        self.proc = subprocess.Popen([sys.executable, "-m", "anki.syncserver"], env=env, start_new_session=True)
 
-    def get(h: Any) -> None:
-        page(h)
+    def wait_ready(self, timeout: float = 30) -> None:
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.proc.poll() is not None:
+                raise RuntimeError("the sync server exited (code %s)" % self.proc.returncode)
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+                return
+            except OSError:
+                time.sleep(0.2)
+        raise RuntimeError("the sync server did not start")
 
-    def post(h: Any) -> None:
-        form = {k: v[0] for k, v in parse_qs(h.body().decode()).items()}
-        if connector.too_many_failures():
-            return page(h, "Too many wrong attempts. Try again in 15 minutes.", 429)
-        given = form.get("passphrase", "").strip().lower()
-        if not server.hmac.compare_digest(given.encode(), connector.state.data["passphrase"].encode()):
+    def stop(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+def _read_chunks(f: Any):
+    """Yield the data of a chunked request body (RFC 9112 7.1), skipping extensions and trailers."""
+    while True:
+        line = f.readline(1024)
+        if not line:
+            raise ConnectionError("client closed the connection")
+        size = int(line.split(b";", 1)[0].strip() or b"0", 16)
+        if size == 0:
+            while f.readline(1024).strip():
+                pass
+            return
+        data = f.read(size)
+        if len(data) != size:
+            raise ConnectionError("client closed the connection")
+        f.readline(1024)  # CRLF after the chunk
+        yield data
+
+
+def make_sync_proxy(port: int, connector: server.ConnectorServer):
+    """Handler that streams /sync/... and /msync/... requests to the local sync server.
+
+    Wrong logins (/sync/hostKey answered with 403) count towards the connector's lockout: after 5
+    wrong passphrases or sync passwords in 15 minutes, both are refused for a while."""
+
+    def proxy(h: Any) -> None:
+        h.close_connection = True  # one request per connection keeps the streaming simple
+        chunked = (h.headers.get("Transfer-Encoding") or "").lower() == "chunked"  # Anki sends chunked
+        n = int(h.headers.get("Content-Length") or 0)
+        if n > MAX_SYNC_BODY:
+            return h.send(413, {"error": "too large"})
+        login = h.path.split("?", 1)[0].rstrip("/").endswith("/hostKey")
+        if login and connector.too_many_failures():
+            return h.send(429, {"error": "too many wrong attempts; try again in 15 minutes"})
+        up = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+        try:
+            up.putrequest(h.command, h.path, skip_host=True, skip_accept_encoding=True)
+            up.putheader("Host", "127.0.0.1:%d" % port)
+            for k, v in h.headers.items():
+                if k.lower() not in HOP_BY_HOP and k.lower() != "content-length":
+                    up.putheader(k, v)
+            up.putheader("Transfer-Encoding" if chunked else "Content-Length", "chunked" if chunked else str(n))
+            up.endheaders()
+            if chunked:
+                total = 0
+                for chunk in _read_chunks(h.rfile):
+                    total += len(chunk)
+                    if total > MAX_SYNC_BODY:
+                        raise ValueError("body too large")
+                    up.send(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                up.send(b"0\r\n\r\n")
+            else:
+                left = n
+                while left:
+                    chunk = h.rfile.read(min(left, 64 * 1024))
+                    if not chunk:
+                        raise ConnectionError("client closed the connection")
+                    up.send(chunk)
+                    left -= len(chunk)
+            resp = up.getresponse()
+        except Exception as e:
+            log("sync proxy: %r" % (e,))
+            up.close()
+            return h.send(502, {"error": "sync server unavailable"})
+        if login and resp.status == 403:
             connector.failures.append(time.time())
-            return page(h, "Wrong connector passphrase.", 401)
+        h.send_response(resp.status)
+        for k, v in resp.getheaders():
+            if k.lower() not in HOP_BY_HOP:
+                h.send_header(k, v)
+        h.send_header("Connection", "close")
+        h.end_headers()
         try:
-            with bridge.lock:
-                auth = bridge._col().sync_login(form.get("username", ""), form.get("password", ""), None)
-                bridge.settings.data["auth"] = {"hkey": auth.hkey, "endpoint": auth.endpoint or None,
-                                                "user": form.get("username", "")}
-                bridge.settings.save()
-        except Exception as e:
-            return page(h, "AnkiWeb login failed: %s" % e, 400)
-        try:
-            result = bridge.sync()
-        except Exception as e:
-            return page(h, "Logged in, but the first sync failed: %s" % e, 500)
-        n = bridge.on_main(lambda: bridge._col().card_count())
-        page(h, "Done: %s. %d cards on this server." % (result, n))
+            while True:
+                chunk = resp.read(64 * 1024)
+                if not chunk:
+                    break
+                h.wfile.write(chunk)
+            h.wfile.flush()
+        finally:
+            up.close()
 
-    return {("GET", "/ankiweb"): get, ("POST", "/ankiweb"): post}
+    return proxy
 
 
 # --------------------------------------------------------------------------- main
@@ -386,11 +472,24 @@ def make_routes(bridge: CloudBridge, connector: server.ConnectorServer) -> dict:
 def main() -> None:
     port = int(os.environ.get("PORT", "8080"))
     host = (os.environ.get("PUBLIC_HOST") or "").strip().lower()
-    bridge = CloudBridge(DATA_DIR)
+    sync_user = (os.environ.get("SYNC_USER") or "").strip()
+    sync_port = int(os.environ.get("SYNC_SERVER_PORT", "8081"))
+    sync_server = None
+    if ":" in sync_user:
+        sync_server = SyncServer(DATA_DIR, sync_user, sync_port)
+        sync_server.wait_ready()
+        log("sync server running; devices sync with https://%s/" % (host or "localhost"))
+    else:
+        log("SYNC_USER is not set: no sync server, the cards on this server are not synced")
+    bridge = CloudBridge(DATA_DIR, sync_endpoint=sync_server.endpoint if sync_server else None,
+                         sync_user=sync_user if sync_server else None)
     state_path = os.path.join(DATA_DIR, "state.json")
     connector = server.ConnectorServer(bridge, state_path, port, log=log, bind="0.0.0.0",
                                        allowed_hosts=(host,) if host else ())
-    connector.extra_routes.update(make_routes(bridge, connector))
+    if sync_server:
+        proxy = make_sync_proxy(sync_port, connector)
+        for prefix in SYNC_PREFIXES:
+            connector.prefix_routes[prefix] = proxy
     wanted = (os.environ.get("CONNECTOR_PASSPHRASE") or "").strip().lower()
     st = connector.state
     if wanted and st.data.get("passphrase") != wanted:  # new passphrase: sign everyone out
@@ -406,7 +505,9 @@ def main() -> None:
     stop.wait()
     log("stopping")
     connector.stop()
-    bridge.shutdown()
+    bridge.shutdown()  # final sync, while the sync server still runs
+    if sync_server:
+        sync_server.stop()
     log("stopped")
 
 

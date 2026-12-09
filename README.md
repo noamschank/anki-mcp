@@ -3,7 +3,11 @@
 Study your Anki cards with Claude, including **voice chat in the Claude phone app**: Claude reads you
 the front, waits for your answer, tells you the back and rates the card the way you say. It can also
 search your cards, create and edit notes, manage tags and decks, change your study settings and sync
-with AnkiWeb – 25 tools in all.
+– 25 tools in all.
+
+> **Cloud version users:** earlier versions synced with AnkiWeb, which AnkiWeb's terms do not allow for
+> third-party clients. Please update: see [Moving from AnkiWeb](cloud/README.md#moving-from-ankiweb).
+> The Anki add-on is not affected.
 
 ## Two ways to run it
 
@@ -11,9 +15,9 @@ with AnkiWeb – 25 tools in all.
 |---|---|---|
 | Your computer | can be **off** | must be on, with Anki open |
 | Runs on | a small server at Fly.io | your computer, inside Anki |
-| Your cards | a copy on the server, synced through **AnkiWeb** | your Anki directly |
+| Your cards | a copy on the server, synced through **your own Anki sync server** (same server) | your Anki directly |
 | Cost | about $1–2 a month (Fly.io, credit card) | free |
-| Also needs | an AnkiWeb account | the free Tailscale app |
+| Also needs | your devices switched from AnkiWeb to your sync server | the free Tailscale app |
 | Setup | a few terminal commands, once | install the add-on, press two buttons |
 | Pictures/audio | not copied (Claude says "[image]") | – (voice chat cannot show them either way) |
 
@@ -21,7 +25,7 @@ Both use the same connector code and tools; you add either one in Claude under S
 *Add custom connector*, and log in with a passphrase.
 
 ```
-Cloud:   Claude ──HTTPS──> Fly.io server (connector + own collection) <──sync──> AnkiWeb <──> your devices
+Cloud:   Claude ──HTTPS──> Fly.io server (connector + own collection + Anki sync server) <──sync── your devices
 Add-on:  Claude ──HTTPS──> Tailscale Funnel ──> your computer: Anki + add-on
 ```
 
@@ -44,8 +48,9 @@ explicit confirmation after you agreed. Details: [tool table](anki-addon/README.
   on every plan. Only Claude's own callback address can register.
 - The login page asks for a random **passphrase** (125 bits); 5 wrong attempts lock it for 15 minutes.
 - Access tokens last 1 hour; refresh tokens rotate on every use; tokens are stored only as hashes.
-- Cloud version: your AnkiWeb password is sent to AnkiWeb once and not stored (only AnkiWeb's access key);
-  the server never uploads a whole collection to AnkiWeb.
+- Cloud version: never talks to AnkiWeb. Its sync server is only reachable through the connector's HTTPS
+  address; wrong sync passwords count towards the same lockout. The connector never uploads a whole
+  collection to the sync server.
 
 ## Repository
 
@@ -56,7 +61,7 @@ explicit confirmation after you agreed. Details: [tool table](anki-addon/README.
 | `docs/` | the [original self-hosted setup](docs/legacy-self-hosted.md) (retired; code in `src/`, `deploy/`) |
 
 The cloud version reuses the add-on's `server.py` (MCP + OAuth) and `anki_bridge.py` (tools); only the
-review flow without an Anki window and the AnkiWeb sync live in `cloud/cloud_app.py`.
+review flow without an Anki window, the sync server and its proxy live in `cloud/cloud_app.py`.
 Tests run on macOS, Windows and Linux for every change:
 
 ```bash

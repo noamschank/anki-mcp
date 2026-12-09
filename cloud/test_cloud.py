@@ -1,8 +1,10 @@
 """Tests for the cloud version on a fresh, empty collection in a temp folder (never a real one).
 Run: uv run --python 3.13 --with anki==26.9.5 python -m unittest discover -s cloud"""
 
+import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import unittest
@@ -111,8 +113,99 @@ class CloudBridgeTest(unittest.TestCase):
         self.assertIn("error", self.b.tool_set_deck_options("Test::Sub", {"wrong": 1}))
         self.assertIn("error", self.b.tool_set_deck_options("Nope", {"new_cards_per_day": 1}))
 
-    def test_sync_without_ankiweb(self):
+    def test_sync_without_sync_server(self):
         self.assertIn("not connected", self.b.tool_sync()["status"])
+
+    def test_old_ankiweb_key_is_forgotten(self):
+        self.b.shutdown()
+        path = os.path.join(self.dir, "cloud.json")
+        with open(path, "w") as f:
+            json.dump({"auth": {"hkey": "secret", "endpoint": None, "user": "a@b.c"}, "deck": "Test::Sub"}, f)
+        self.b = cloud_app.CloudBridge(self.dir)
+        with open(path) as f:
+            self.assertEqual(json.load(f), {"deck": "Test::Sub"})
+
+
+def free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class SyncServerTest(unittest.TestCase):
+    """The real Anki sync server, the proxy in front of it, a "device" and the connector's copy."""
+
+    USER = "me:correct-horse"
+
+    def setUp(self):
+        from anki.collection import Collection
+        import server
+        self.dir = tempfile.mkdtemp()
+        self.sync = cloud_app.SyncServer(self.dir, self.USER, free_port())
+        self.sync.wait_ready()
+        self.b = cloud_app.CloudBridge(os.path.join(self.dir, "connector"), self.sync.endpoint, self.USER)
+        self.connector = server.ConnectorServer(self.b, os.path.join(self.dir, "state.json"), free_port())
+        proxy = cloud_app.make_sync_proxy(self.sync.port, self.connector)
+        for prefix in cloud_app.SYNC_PREFIXES:
+            self.connector.prefix_routes[prefix] = proxy
+        self.connector.start()
+        # The user's computer: syncs through the connector's public address, like a real device.
+        self.public = "http://127.0.0.1:%d/" % self.connector.port
+        self.device = Collection(os.path.join(self.dir, "device.anki2"))
+        did = self.device.decks.id("Spanish")
+        for i in range(3):
+            n = self.device.new_note(self.device.models.by_name("Basic"))
+            n["Front"], n["Back"] = "palabra %d" % i, "word %d" % i
+            self.device.add_note(n, did)
+
+    def tearDown(self):
+        self.device.close()
+        self.b.shutdown()
+        self.connector.stop()
+        self.sync.stop()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def device_sync(self, upload_if_needed: bool = False) -> int:
+        auth = self.device.sync_login("me", "correct-horse", self.public)
+        out = self.device.sync_collection(auth, sync_media=False)
+        if out.required in (out.FULL_UPLOAD, out.FULL_SYNC, out.FULL_DOWNLOAD):
+            self.device.close_for_full_sync()
+            self.device.full_upload_or_download(auth=auth, server_usn=None,
+                                                upload=upload_if_needed and out.required != out.FULL_DOWNLOAD)
+            self.device.reopen(after_full_sync=True)
+        return out.required
+
+    def test_connector_never_uploads_to_an_empty_server(self):
+        self.b.tool_add_note("Default", "Basic", {"Front": "only on the server", "Back": "x"})
+        self.assertIn("nothing was uploaded", self.b.tool_sync()["status"])
+
+    def test_round_trip_through_the_proxy(self):
+        self.device_sync(upload_if_needed=True)  # first sync from the computer: upload
+        self.assertIn("downloaded", self.b.tool_sync()["status"])
+        self.assertEqual(self.b.tool_search_cards("deck:Spanish")["total"], 3)
+        card = self.b.tool_start_review("Spanish")["card"]
+        self.b.tool_rate_card(3, card_id=card["card_id"])
+        self.assertEqual(self.b.tool_end_review()["status"], "ended")  # syncs
+        self.assertEqual(self.b.last_sync_result, "synced")
+        self.device_sync()
+        self.assertEqual(self.device.db.scalar("select count() from revlog where cid=?", card["card_id"]), 1)
+
+    def test_wrong_sync_password_counts_towards_lockout(self):
+        for _ in range(5):
+            with self.assertRaises(Exception):
+                self.device.sync_login("me", "wrong", self.public)
+        self.assertTrue(self.connector.too_many_failures())
+        with self.assertRaises(Exception):  # now even the right password is refused for a while
+            self.device.sync_login("me", "correct-horse", self.public)
+
+    def test_proxy_checks_the_host(self):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.connector.port, timeout=5)
+        c.request("POST", "/sync/hostKey", body=b"x", headers={"Host": "evil.example"})
+        self.assertEqual(c.getresponse().status, 421)
+        c.close()
 
 
 if __name__ == "__main__":

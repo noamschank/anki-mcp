@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlencode, urlparse
 
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 SCOPE = "anki"
 ACCESS_TTL = 60 * 60
 REFRESH_TTL = 90 * 24 * 60 * 60
@@ -177,7 +177,7 @@ TOOLS = [
     _tool("delete_notes", "WRITES, DESTRUCTIVE: deletes notes and all their cards. Refused unless confirm is true, "
           "which you may only set after the user explicitly agreed to delete these notes.",
           {"note_ids": _NIDS, "confirm": {"type": "boolean", "default": False}}, ["note_ids"]),
-    _tool("sync", "WRITES: syncs the collection with AnkiWeb (as Anki's Sync button); waits until done."),
+    _tool("sync", "WRITES: syncs the collection (as Anki's Sync button; the cloud version syncs with the user's own sync server, never AnkiWeb); waits until done."),
     # --- study settings
     _tool("get_study_settings",
           "Read-only. Anki's global study preferences, and with a deck: that deck's options preset "
@@ -208,10 +208,12 @@ TOOLS = [
 class ConnectorServer:
     def __init__(self, bridge: Any, state_path: str, port: int, log: Callable[[str], None] = lambda m: None,
                  bind: str = "127.0.0.1", allowed_hosts: tuple = (), extra_routes: Optional[dict] = None):
-        # bind/allowed_hosts/extra_routes are used by the cloud version (cloud/cloud_app.py).
+        # bind/allowed_hosts/extra_routes/prefix_routes are used by the cloud version (cloud/cloud_app.py).
         self.bind = bind
         self.allowed_hosts = tuple(h.lower() for h in allowed_hosts)
         self.extra_routes = extra_routes or {}
+        # path prefix -> handler(request); called before the body is read, so it may stream large bodies
+        self.prefix_routes: Dict[str, Callable[[Any], None]] = {}
         self.bridge = bridge
         self.state = State(state_path)
         self.port = port
@@ -346,10 +348,16 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self, method: str) -> None:
         try:
+            path = urlparse(self.path).path
+            for prefix, raw in self.connector.prefix_routes.items():
+                if path.startswith(prefix):
+                    if not self.host_allowed():
+                        self.close_connection = True
+                        return self.send(421, {"error": "misdirected_request"})
+                    return raw(self)
             self._read_body()
             if not self.host_allowed():
                 return self.send(421, {"error": "misdirected_request"})
-            path = urlparse(self.path).path
             routes = {
                 ("GET", "/health"): self.health,
                 ("GET", "/.well-known/oauth-protected-resource"): self.resource_metadata,
