@@ -177,7 +177,7 @@ TOOLS = [
     _tool("delete_notes", "WRITES, DESTRUCTIVE: deletes notes and all their cards. Refused unless confirm is true, "
           "which you may only set after the user explicitly agreed to delete these notes.",
           {"note_ids": _NIDS, "confirm": {"type": "boolean", "default": False}}, ["note_ids"]),
-    _tool("sync", "WRITES: syncs the collection with AnkiWeb (as Anki's Sync button); waits until done."),
+    _tool("sync", "WRITES: syncs the collection (as Anki's Sync button; the cloud version syncs with the user's own sync server, never AnkiWeb); waits until done."),
     # --- study settings
     _tool("get_study_settings",
           "Read-only. Anki's global study preferences, and with a deck: that deck's options preset "
