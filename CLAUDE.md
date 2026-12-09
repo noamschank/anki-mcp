@@ -1,7 +1,7 @@
 # anki-mcp
 
 Three ways to run the connector: the Anki add-on (`anki-addon/`), the original self-hosted server
-(`src/`, retired, see docs/legacy-self-hosted.md), and the cloud version (`cloud/`, runs on Fly.io with its own collection).
+(`src/`, retired, see docs/legacy-self-hosted.md), and the cloud version (`cloud/`, runs on Fly.io with its own collection and its own Anki sync server; it must never sync with AnkiWeb, whose terms allow only official clients).
 
 ## Hard rule: never touch Anki's live collection
 

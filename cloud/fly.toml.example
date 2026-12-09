@@ -2,7 +2,7 @@
 app = "CHANGE-ME"
 primary_region = "fra"
 kill_signal = "SIGINT"
-kill_timeout = 30          # time for the final AnkiWeb sync when the machine stops
+kill_timeout = 30          # time for the final sync when the machine stops
 
 [build]
   dockerfile = "cloud/Dockerfile"
