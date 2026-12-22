@@ -90,6 +90,20 @@ class CloudBridgeTest(unittest.TestCase):
                 self.tearDown()
                 self.setUp()
 
+    def test_bury_and_suspend_shown_card_after_a_learning_card_came_due(self):
+        for name, status in (("tool_bury_card", "buried"), ("tool_suspend_card", "suspended")):
+            with self.subTest(status=status):
+                shown, learning = self.displace()
+                tool = getattr(self.b, name)
+                r = tool(card_id=shown)
+                self.assertEqual(r[status]["card_id"], shown)
+                self.assertEqual(r["next_card"]["card_id"], learning)
+                self.assertEqual(self.b.tool_card_info(shown)["status"], status)
+                self.assertNotIn(self.b.tool_card_info(learning)["status"], ("buried", "suspended"))
+                self.assertIn("error", tool(card_id=shown))  # no longer in the queue
+                self.tearDown()
+                self.setUp()
+
     def test_rate_displaced_card_after_restart(self):
         shown, _ = self.displace()
         self.b.shutdown()

@@ -239,24 +239,17 @@ class CloudBridge(AnkiBridge):
     def _next_card(self, previous_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
         return self.on_main(self._current)
 
-    def _guarded_head(self, card_id: Optional[int]) -> Tuple[Optional[Tuple[Any, Any]], Optional[dict]]:
+    def _target(self, card_id: Optional[int]) -> Tuple[Optional[Tuple[Any, Any]], bool, Optional[dict]]:
+        """The card to act on, whether it is no longer the head of the queue, and an error if refused."""
         head = self._head()
         if not head:
-            return None, {"error": "No review is active (or nothing is due). Call start_review first."}
-        if card_id is not None and head[0].id != int(card_id):
-            return None, {"error": "The current card is not the one given.", "current_card": self._summary(*head)}
-        return head, None
-
-    def _displaced(self, card_id: int) -> Optional[Tuple[Any, Any]]:
-        """A card that was shown and not yet rated, but is no longer the head of the queue: Anki puts a
-        learning card first once it is due (e.g. when a sync rebuilds the queue)."""
-        if card_id not in self.shown:
-            return None
-        col = self._col()
-        for qc in col.sched.get_queued_cards(fetch_limit=9999).cards:
-            if qc.card.id == card_id:
-                return Card(col, backend_card=qc.card), qc.states
-        return None
+            return None, False, {"error": "No review is active (or nothing is due). Call start_review first."}
+        if card_id is None or head[0].id == int(card_id):
+            return head, False, None
+        displaced = self._displaced(int(card_id))
+        if displaced:
+            return displaced, True, None
+        return None, False, {"error": "The current card is not the one given.", "current_card": self._summary(*head)}
 
     # ---- tools
     def tool_list_decks(self, only_due: bool = True) -> Dict[str, Any]:
@@ -290,24 +283,11 @@ class CloudBridge(AnkiBridge):
             return {"error": "ease must be 1, 2, 3 or 4"}
 
         def work() -> Dict[str, Any]:
-            col = self._col()
-            head, err = self._guarded_head(card_id)
-            displaced = self._displaced(int(card_id)) if err and card_id is not None else None
-            if err and not displaced:
+            target, displaced, err = self._target(card_id)
+            if err:
                 return err
-            card, states = displaced or head
-            undo_step = None
-            if displaced:
-                # Anki only accepts answers for the front of its built queue. Writing the card back
-                # unchanged drops that queue; it is rebuilt after the answer.
-                col.update_card(card)
-                undo_step = col.undo_status().last_step
-            # Answer time for Anki's statistics: since the card was first shown, at most a minute.
-            card.timer_started = max(self.shown.pop(card.id, time.time()), time.time() - 60)
-            # Anki's CardAnswer ratings are 0-based (AGAIN=0 … EASY=3); the buttons are 1-4.
-            col.sched.answer_card(col.sched.build_answer(card=card, states=states, rating=ease - 1))
-            if undo_step is not None:
-                col.merge_undo_entries(undo_step)  # one undo takes back both steps
+            card, states = target
+            self._answer(card, states, ease, displaced)
             self._save_shown()
             self._notify(None)
             out: Dict[str, Any] = {"rated": {"card_id": card.id, "ease": ease, "label": EASE_NAMES[ease]}}
@@ -322,10 +302,10 @@ class CloudBridge(AnkiBridge):
 
     def _hide_current(self, kind: str, card_id: Optional[int], whole_note: bool) -> Dict[str, Any]:
         def work() -> Dict[str, Any]:
-            head, err = self._guarded_head(card_id)
+            target, _, err = self._target(card_id)
             if err:
                 return err
-            card = head[0]
+            card = target[0]
             sched = self._col().sched
             if kind == "suspend":
                 sched.suspend_notes([card.nid]) if whole_note else sched.suspend_cards([card.id])

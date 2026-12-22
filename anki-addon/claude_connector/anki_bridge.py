@@ -48,6 +48,7 @@ def split_back(answer_html: str) -> str:
 class AnkiBridge:
     def __init__(self, mw: Any):
         self.mw = mw
+        self.shown: Dict[int, float] = {}  # card_id -> when it was first returned; until it is rated
 
     # Run fn on Qt's main thread and wait for the result.
     def on_main(self, fn: Callable[[], Any], timeout: float = 20) -> Any:
@@ -86,8 +87,38 @@ class AnkiBridge:
             return None
         return r
 
+    def _displaced(self, card_id: int) -> Optional[Tuple[Any, Any]]:
+        """A card that was shown and not yet rated, but is no longer the current one: Anki puts a
+        learning card first once it is due and something (a sync, a new note) rebuilds the queue.
+        Returns the card and its scheduling states."""
+        if card_id not in self.shown:
+            return None
+        col = self._col()
+        for qc in col.sched.get_queued_cards(fetch_limit=9999).cards:
+            if qc.card.id == card_id:
+                return col.get_card(qc.card.id), qc.states
+        return None
+
+    def _answer(self, card: Any, states: Any, ease: int, displaced: bool) -> Any:
+        """Rate a card without Anki's review window."""
+        col = self._col()
+        undo_step = None
+        if displaced:
+            # Anki only accepts answers for the front of its built queue. Writing the card back
+            # unchanged drops that queue; it is rebuilt after the answer.
+            col.update_card(card)
+            undo_step = col.undo_status().last_step
+        # Answer time for Anki's statistics: since the card was first shown, at most a minute.
+        card.timer_started = max(self.shown.pop(card.id, time.time()), time.time() - 60)
+        # Anki's CardAnswer ratings are 0-based (AGAIN=0 … EASY=3); the buttons are 1-4.
+        changes = col.sched.answer_card(col.sched.build_answer(card=card, states=states, rating=ease - 1))
+        if undo_step is not None:
+            changes = col.merge_undo_entries(undo_step)  # one undo takes back both steps
+        return changes
+
     def _card_summary(self, r: Any) -> Dict[str, Any]:
         col, card = self._col(), r.card
+        self.shown.setdefault(card.id, time.time())
         eases = [b[0] for b in r._answerButtonList()]
         v3 = getattr(r, "_v3", None)
         if v3 is not None:
@@ -189,12 +220,18 @@ class AnkiBridge:
                 return {"error": "No review is active."}
             summary = self._card_summary(r)
             if card_id is not None and r.card.id != int(card_id):
-                return {"error": "The current card is not the one given.", "current_card": summary}
+                target = self._displaced(int(card_id))
+                if not target:
+                    return {"error": "The current card is not the one given.", "current_card": summary}
+                self._notify(self._answer(*target, ease, displaced=True))
+                return {"rated": {"card_id": int(card_id), "ease": ease, "label": EASE_NAMES[ease]},
+                        "_prev": int(card_id)}
             if ease not in [b[0] for b in r._answerButtonList()]:
                 return {"error": "Button %d is not available for this card." % ease, "buttons": summary["buttons"]}
             if r.state == "question":
                 r._showAnswer()
             r._answerCard(ease)
+            self.shown.pop(summary["card_id"], None)
             return {"rated": {"card_id": r.card.id if r.card else summary["card_id"], "ease": ease,
                               "label": EASE_NAMES[ease]}, "_prev": summary["card_id"]}
 
@@ -236,7 +273,16 @@ class AnkiBridge:
                 return {"error": "No review is active."}
             summary = self._card_summary(r)
             if card_id is not None and r.card.id != int(card_id):
-                return {"error": "The current card is not the one given.", "current_card": summary}
+                target = self._displaced(int(card_id))
+                if not target:
+                    return {"error": "The current card is not the one given.", "current_card": summary}
+                card, sched = target[0], self._col().sched
+                if kind == "suspend":
+                    out = sched.suspend_notes([card.nid]) if whole_note else sched.suspend_cards([card.id])
+                else:
+                    out = sched.bury_notes([card.nid]) if whole_note else sched.bury_cards([card.id], manual=True)
+                self._notify(out)
+                return {"card_id": card.id, "front": html_to_text(card.question())}
             fn = getattr(r, "%s_current_%s" % (kind, "note" if whole_note else "card"), None)
             if fn is None:
                 return {"error": "This Anki version cannot %s cards from the review screen." % kind}
