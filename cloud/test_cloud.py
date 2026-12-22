@@ -7,6 +7,7 @@ import shutil
 import socket
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -55,6 +56,53 @@ class CloudBridgeTest(unittest.TestCase):
             self.b.tool_rate_card(ease, card_id=card["card_id"])
             self.b.tool_undo_last_rating()
         self.assertEqual(seen, [CardAnswer.AGAIN, CardAnswer.HARD, CardAnswer.GOOD, CardAnswer.EASY])
+
+    def displace(self, position=0):
+        """Show a card, then let a learning card become due and rebuild the queue, as a sync does.
+        position: how many cards of the main queue stand before the shown one."""
+        self.b.tool_set_deck_options("Test::Sub", {"learning_steps": "1s 10m"})
+        learning = self.b.tool_start_review("Test::Sub")["card"]
+        shown = self.b.tool_rate_card(1, card_id=learning["card_id"])["next_card"]
+        self.assertNotEqual(shown["card_id"], learning["card_id"])
+        if position:
+            self.b.col.sched.reposition_new_cards([shown["card_id"]], starting_from=100, step_size=1,
+                                                  randomize=False, shift_existing=False)
+        time.sleep(2)
+        self.b.col.update_card(self.b.col.get_card(learning["card_id"]))
+        self.assertEqual(self.b.tool_get_current_card()["card"]["card_id"], learning["card_id"])
+        return shown["card_id"], learning["card_id"]
+
+    def reviews(self, card_id):
+        return self.b.tool_card_info(card_id)["reviews"]
+
+    def test_rate_shown_card_after_a_learning_card_came_due(self):
+        for position in (0, 1):
+            with self.subTest(position=position):
+                shown, learning = self.displace(position)
+                r = self.b.tool_rate_card(4, card_id=shown)
+                self.assertEqual(r["rated"], {"card_id": shown, "ease": 4, "label": "Easy"})
+                self.assertEqual(r["next_card"]["card_id"], learning)
+                self.assertEqual((self.reviews(shown), self.reviews(learning)), (1, 1))
+                self.assertIn("error", self.b.tool_rate_card(4, card_id=shown))  # not twice
+                self.assertEqual(self.reviews(shown), 1)
+                self.assertTrue(self.b.tool_undo_last_rating()["undone"])
+                self.assertEqual(self.reviews(shown), 0)
+                self.tearDown()
+                self.setUp()
+
+    def test_rate_displaced_card_after_restart(self):
+        shown, _ = self.displace()
+        self.b.shutdown()
+        self.b = cloud_app.CloudBridge(self.dir)
+        self.assertEqual(self.b.tool_rate_card(3, card_id=shown)["rated"]["card_id"], shown)
+        self.assertEqual(self.reviews(shown), 1)
+
+    def test_card_that_was_never_shown_is_refused(self):
+        shown, learning = self.displace()
+        other = next(c["card_id"] for c in self.b.tool_search_cards("deck:Test::Sub")["cards"]
+                     if c["card_id"] not in (shown, learning))
+        self.assertIn("error", self.b.tool_rate_card(3, card_id=other))
+        self.assertEqual(self.reviews(other), 0)
 
     def test_bury_suspend_and_undo(self):
         first = self.b.tool_start_review("Test::Sub")["card"]

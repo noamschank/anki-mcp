@@ -137,7 +137,9 @@ TOOLS = [
           {"deck": {"type": "string", "description": "Deck name, e.g. 'Spanish::Verbs'"}}, ["deck"]),
     _tool("get_current_card", "Read-only. The card currently under review: front, back, button intervals."),
     _tool("rate_card", "WRITES: rates the current card (1 Again, 2 Hard, 3 Good, 4 Easy); returns the next card.",
-          {"ease": {"type": "integer", "minimum": 1, "maximum": 4}, "card_id": _GUARD}, ["ease"]),
+          {"ease": {"type": "integer", "minimum": 1, "maximum": 4},
+           "card_id": {"type": "integer", "description": "card_id of the card being rated (guards against rating "
+                                                         "the wrong card)"}}, ["ease"]),
     _tool("bury_card", "WRITES: hides the current card until tomorrow (skip for today); returns the next card.",
           {"card_id": _GUARD, "whole_note": _WHOLE}),
     _tool("suspend_card", "WRITES: suspends the current card indefinitely (until unsuspend_card); returns the next card.",

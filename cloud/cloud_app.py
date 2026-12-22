@@ -61,7 +61,7 @@ def log(msg: str) -> None:
 
 
 class Settings:
-    """Small JSON file with the deck under review."""
+    """Small JSON file with the deck under review and the cards shown but not yet rated."""
 
     def __init__(self, path: str):
         self.path = path
@@ -96,7 +96,9 @@ class CloudBridge(AnkiBridge):
         self.dirty_since: Optional[float] = None
         self.last_sync = 0.0
         self.last_sync_result = "never synced"
-        self.shown: Dict[int, float] = {}  # card_id -> when it was first returned (answer time)
+        # card_id -> when it was first returned; until it is rated. Kept on disk, because the machine
+        # may stop while the user is still thinking about a card.
+        self.shown: Dict[int, float] = {int(k): v for k, v in self.settings.data.get("shown", {}).items()}
         self.stopping = False
         threading.Thread(target=self._sync_loop, name="sync", daemon=True).start()
 
@@ -204,10 +206,16 @@ class CloudBridge(AnkiBridge):
         qc = q.cards[0]
         return Card(col, backend_card=qc.card), qc.states
 
+    def _save_shown(self) -> None:
+        self.settings.data["shown"] = {str(k): v for k, v in self.shown.items()}
+        self.settings.save()
+
     def _summary(self, card: Any, states: Any) -> Dict[str, Any]:
         col = self._col()
         labels = list(col.sched.describe_next_states(states))
-        self.shown.setdefault(card.id, time.time())
+        if card.id not in self.shown:
+            self.shown[card.id] = time.time()
+            self._save_shown()
         try:
             note_type = card.note_type()["name"]
         except Exception:
@@ -238,6 +246,17 @@ class CloudBridge(AnkiBridge):
         if card_id is not None and head[0].id != int(card_id):
             return None, {"error": "The current card is not the one given.", "current_card": self._summary(*head)}
         return head, None
+
+    def _displaced(self, card_id: int) -> Optional[Tuple[Any, Any]]:
+        """A card that was shown and not yet rated, but is no longer the head of the queue: Anki puts a
+        learning card first once it is due (e.g. when a sync rebuilds the queue)."""
+        if card_id not in self.shown:
+            return None
+        col = self._col()
+        for qc in col.sched.get_queued_cards(fetch_limit=9999).cards:
+            if qc.card.id == card_id:
+                return Card(col, backend_card=qc.card), qc.states
+        return None
 
     # ---- tools
     def tool_list_decks(self, only_due: bool = True) -> Dict[str, Any]:
@@ -271,15 +290,25 @@ class CloudBridge(AnkiBridge):
             return {"error": "ease must be 1, 2, 3 or 4"}
 
         def work() -> Dict[str, Any]:
-            head, err = self._guarded_head(card_id)
-            if err:
-                return err
-            card, states = head
             col = self._col()
+            head, err = self._guarded_head(card_id)
+            displaced = self._displaced(int(card_id)) if err and card_id is not None else None
+            if err and not displaced:
+                return err
+            card, states = displaced or head
+            undo_step = None
+            if displaced:
+                # Anki only accepts answers for the front of its built queue. Writing the card back
+                # unchanged drops that queue; it is rebuilt after the answer.
+                col.update_card(card)
+                undo_step = col.undo_status().last_step
             # Answer time for Anki's statistics: since the card was first shown, at most a minute.
             card.timer_started = max(self.shown.pop(card.id, time.time()), time.time() - 60)
             # Anki's CardAnswer ratings are 0-based (AGAIN=0 … EASY=3); the buttons are 1-4.
             col.sched.answer_card(col.sched.build_answer(card=card, states=states, rating=ease - 1))
+            if undo_step is not None:
+                col.merge_undo_entries(undo_step)  # one undo takes back both steps
+            self._save_shown()
             self._notify(None)
             out: Dict[str, Any] = {"rated": {"card_id": card.id, "ease": ease, "label": EASE_NAMES[ease]}}
             nxt = self._current()
@@ -330,7 +359,8 @@ class CloudBridge(AnkiBridge):
     def tool_end_review(self) -> Dict[str, str]:
         with self.lock:
             self.settings.data.pop("deck", None)
-            self.settings.save()
+            self.shown.clear()
+            self._save_shown()
         try:
             self.sync()
         except Exception as e:
