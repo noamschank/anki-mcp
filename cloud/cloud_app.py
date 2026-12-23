@@ -256,6 +256,10 @@ class CloudBridge(AnkiBridge):
         self.sync_if_stale()
         return super().tool_list_decks(only_due)
 
+    def tool_get_study_stats(self, deck: Optional[str] = None, days: int = 1) -> Dict[str, Any]:
+        self.sync_if_stale()  # count reviews done on the user's devices too
+        return super().tool_get_study_stats(deck, days)
+
     def tool_start_review(self, deck: str) -> Dict[str, Any]:
         self.sync_if_stale()
 

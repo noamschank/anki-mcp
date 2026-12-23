@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "anki-addon", "claude_connector"))
@@ -175,6 +176,120 @@ class CloudBridgeTest(unittest.TestCase):
         self.assertIn("error", self.b.tool_set_deck_options("Test::Sub", {"wrong": 1}))
         self.assertIn("error", self.b.tool_set_deck_options("Nope", {"new_cards_per_day": 1}))
 
+    # ---- study statistics
+    def day_start(self, days_ago=0):
+        """Beginning of a study day in ms: Anki's day boundary, in local time."""
+        end = datetime.fromtimestamp(self.b.col.sched.day_cutoff)
+        return int((end - timedelta(days=days_ago + 1)).timestamp() * 1000)
+
+    def log_review(self, at, card_id, ease=3, ms=6000, kind=1):
+        self.b.col.db.execute("insert into revlog (id, cid, usn, ease, ivl, lastIvl, factor, time, type) "
+                              "values (?, ?, -1, ?, 1, 1, 2500, ?, ?)", at, card_id, ease, ms, kind)
+
+    def cards(self, deck="Test::Sub"):
+        return sorted(c["card_id"] for c in self.b.tool_search_cards("", deck=deck)["cards"])
+
+    def add_card(self, deck):
+        self.b.tool_create_deck(deck)
+        return self.b.tool_add_note(deck, "Basic", {"Front": "in " + deck, "Back": "x"})["card_ids"][0]
+
+    def test_stats_without_reviews(self):
+        empty = {"reviews": 0, "cards": 0, "study_minutes": 0, "ratings": {"Again": 0, "Hard": 0, "Good": 0, "Easy": 0},
+                 "first_review": None, "last_review": None, "span_minutes": 0}
+        self.assertEqual(self.b.tool_get_study_stats(),
+                         {"deck": "all decks", "days": 1, "total": empty, "by_deck": []})
+        r = self.b.tool_get_study_stats(deck="Test", days=7)
+        self.assertEqual((r["total"], r["by_deck"], r["by_day"]), (empty, [], []))
+
+    def test_stats_count_time_and_span(self):
+        a, b, c = self.cards()
+        t = self.day_start() + 3600 * 1000
+        self.log_review(t, a, ease=1, ms=30000)
+        self.log_review(t + 60000, a, ease=3, ms=15000)
+        self.log_review(t + 120000, b, ease=2, ms=45000)
+        self.log_review(t + 1800000, c, ease=4, ms=60000)
+        self.log_review(t + 3600000, c, ease=0, ms=0, kind=4)  # rescheduled by hand: not a review
+        total = self.b.tool_get_study_stats()["total"]
+        self.assertEqual((total["reviews"], total["cards"], total["study_minutes"]), (4, 3, 2.5))
+        self.assertEqual(total["ratings"], {"Again": 1, "Hard": 1, "Good": 1, "Easy": 1})
+        self.assertEqual(total["span_minutes"], 30)
+        self.assertEqual(datetime.fromisoformat(total["first_review"]).timestamp(), t // 1000)
+        self.assertEqual(datetime.fromisoformat(total["last_review"]).timestamp(), t // 1000 + 1800)
+
+    def test_stats_of_real_ratings(self):
+        for seconds in (30, 600):  # the second one is capped at a minute
+            card = self.b._current() or self.b.tool_start_review("Test::Sub")["card"]
+            self.b.shown[card["card_id"]] = time.time() - seconds
+            self.b.tool_rate_card(4, card_id=card["card_id"])
+        total = self.b.tool_get_study_stats()["total"]
+        self.assertEqual((total["reviews"], total["ratings"]["Easy"], total["study_minutes"]), (2, 2, 1.5))
+
+    def test_stats_day_begins_at_ankis_hour(self):
+        a, b, _ = self.cards()
+        start = self.day_start()
+        self.assertEqual(datetime.fromtimestamp(start / 1000).hour, 4)
+        self.log_review(start - 1, a)
+        self.log_review(start, b)
+        self.assertEqual(self.b.tool_get_study_stats()["total"]["reviews"], 1)
+        r = self.b.tool_get_study_stats(days=2)
+        self.assertEqual([d["reviews"] for d in r["by_day"]], [1, 1])
+        self.b.tool_set_preferences({"next_day_starts_at_hour": 2})  # both are now on the same day
+        if datetime.now().hour not in (2, 3):  # between the two hours, "today" itself moves
+            self.assertEqual(self.b.tool_get_study_stats()["total"]["reviews"], 2)
+
+    def test_stats_deck_filter_and_deck_split(self):
+        sub = self.cards()[0]
+        top, similar = self.add_card("Test"), self.add_card("Testament")
+        for i, cid in enumerate((sub, sub, top, similar)):
+            self.log_review(self.day_start() + i * 1000, cid, ms=30000)
+        r = self.b.tool_get_study_stats()
+        self.assertEqual(r["total"]["reviews"], 4)
+        self.assertEqual(r["by_deck"], [{"deck": "Test", "reviews": 1, "study_minutes": 0.5},
+                                        {"deck": "Test::Sub", "reviews": 2, "study_minutes": 1.0},
+                                        {"deck": "Testament", "reviews": 1, "study_minutes": 0.5}])
+        r = self.b.tool_get_study_stats(deck="test")  # with subdecks, but not decks that only start the same
+        self.assertEqual((r["deck"], r["total"]["reviews"], r["total"]["cards"]), ("Test", 3, 2))
+        self.assertEqual([d["deck"] for d in r["by_deck"]], ["Test", "Test::Sub"])
+        self.assertEqual(self.b.tool_get_study_stats(deck="::sub")["total"]["reviews"], 2)  # partial name
+        self.assertEqual(len(self.b.tool_get_study_stats(deck="tes")["candidates"]), 3)
+        self.assertIn("error", self.b.tool_get_study_stats(deck="Nope"))
+
+    def test_stats_several_days(self):
+        a, b, _ = self.cards()
+        for days_ago, cid, ms in ((0, a, 60000), (2, a, 30000), (2, b, 30000), (3, b, 60000)):
+            self.log_review(self.day_start(days_ago) + (3600 if cid == a else 7200) * 1000, cid, ms=ms)
+        r = self.b.tool_get_study_stats(days=3)  # today and the two days before
+        self.assertEqual((r["total"]["reviews"], r["total"]["cards"], r["total"]["study_minutes"]), (3, 2, 2.0))
+        today = datetime.fromtimestamp(self.day_start() / 1000).date()
+        self.assertEqual([d["date"] for d in r["by_day"]], [str(today - timedelta(days=2)), str(today)])
+        self.assertEqual([(d["reviews"], d["cards"], d["study_minutes"], d["span_minutes"]) for d in r["by_day"]],
+                         [(2, 2, 1.0, 60), (1, 1, 1.0, 0)])
+        self.assertEqual(self.b.tool_get_study_stats(days=4)["total"]["reviews"], 4)
+        self.assertNotIn("by_day", self.b.tool_get_study_stats())
+        for bad in (0, 366, "x"):
+            self.assertIn("error", self.b.tool_get_study_stats(days=bad))
+
+    def test_stats_filtered_deck_and_deleted_card(self):
+        a, b, _ = self.cards()
+        self.log_review(self.day_start(), a)
+        self.log_review(self.day_start() + 1000, b)
+        col = self.b.col
+        filtered = col.sched.get_or_create_filtered_deck(0)
+        filtered.name = "Cram"
+        del filtered.config.search_terms[1:]
+        filtered.config.search_terms[0].search = "cid:%d" % a
+        filtered.config.search_terms[0].limit = 10
+        col.sched.add_or_update_filtered_deck(filtered)
+        self.assertNotEqual(col.get_card(a).odid, 0)
+        r = self.b.tool_get_study_stats(deck="Test::Sub")
+        self.assertEqual([(d["deck"], d["reviews"]) for d in r["by_deck"]], [("Test::Sub", 2)])
+        self.assertIn("filtered", self.b.tool_get_study_stats(deck="Cram")["error"])
+        self.b.tool_delete_notes([col.get_card(b).nid], confirm=True)
+        r = self.b.tool_get_study_stats()
+        self.assertEqual(r["total"]["reviews"], 2)
+        self.assertEqual([(d["deck"], d["reviews"]) for d in r["by_deck"]], [("(deleted cards)", 1), ("Test::Sub", 1)])
+        self.assertEqual(self.b.tool_get_study_stats(deck="Test::Sub")["total"]["reviews"], 1)
+
     def test_sync_without_sync_server(self):
         self.assertIn("not connected", self.b.tool_sync()["status"])
 
@@ -253,6 +368,19 @@ class SyncServerTest(unittest.TestCase):
         self.assertEqual(self.b.last_sync_result, "synced")
         self.device_sync()
         self.assertEqual(self.device.db.scalar("select count() from revlog where cid=?", card["card_id"]), 1)
+
+    def test_stats_include_reviews_from_other_devices(self):
+        self.device_sync(upload_if_needed=True)
+        self.b.tool_sync()
+        sched = self.device.sched
+        self.device.decks.select(self.device.decks.id("Spanish"))
+        head = sched.get_queued_cards().cards[0]
+        card = self.device.get_card(head.card.id)
+        card.start_timer()
+        sched.answer_card(sched.build_answer(card=card, states=head.states, rating=2))
+        self.device_sync()
+        self.b.last_sync = 0  # the last sync is a while ago
+        self.assertEqual(self.b.tool_get_study_stats(deck="Spanish")["total"]["ratings"]["Good"], 1)
 
     def test_wrong_sync_password_counts_towards_lockout(self):
         for _ in range(5):

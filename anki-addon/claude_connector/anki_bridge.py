@@ -6,6 +6,8 @@ import html
 import re
 import threading
 import time
+from bisect import bisect_right
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 EASE_NAMES = {1: "Again", 2: "Hard", 3: "Good", 4: "Easy"}
@@ -679,6 +681,71 @@ class AnkiBridge:
             return out
 
         return self.on_main(work)
+
+    @staticmethod
+    def _review_totals(rows: List[Any]) -> Dict[str, Any]:
+        """Totals of revlog rows (id, cid, ease, time, ...), oldest first. id = when the card was rated (ms)."""
+        def clock(ms: int) -> str:  # with the UTC offset: the cloud version's clock is not the user's
+            return datetime.fromtimestamp(ms // 1000).astimezone().isoformat()
+
+        return {
+            "reviews": len(rows),
+            "cards": len({r[1] for r in rows}),
+            "study_minutes": round(sum(r[3] for r in rows) / 60000, 1),
+            "ratings": {name: sum(1 for r in rows if r[2] == ease) for ease, name in EASE_NAMES.items()},
+            "first_review": clock(rows[0][0]) if rows else None,
+            "last_review": clock(rows[-1][0]) if rows else None,
+            "span_minutes": round((rows[-1][0] - rows[0][0]) / 60000, 1) if rows else 0,
+        }
+
+    def tool_get_study_stats(self, deck: Optional[str] = None, days: int = 1) -> Dict[str, Any]:
+        try:
+            n = self._as_int(days, 1, 365)
+        except ValueError as e:
+            return {"error": "days: %s" % e}
+
+        def work() -> Dict[str, Any]:
+            col = self._col()
+            name, wanted = "all decks", None
+            if deck:
+                did = self._deck_id(deck)
+                if did is None:
+                    matches = [d.name for d in col.decks.all_names_and_ids() if deck.lower() in d.name.lower()]
+                    if len(matches) != 1:
+                        return {"error": "Deck not found", "candidates": matches[:15]}
+                    did = self._deck_id(matches[0])
+                if col.decks.get(did).get("dyn"):
+                    return {"error": "This is a filtered deck; its reviews count towards the cards' original decks."}
+                name, wanted = col.decks.name(did), set(col.decks.deck_and_child_ids(did))
+
+            # starts[i] = beginning of study day i (oldest first); the last entry is the end of today.
+            # Counted back in local time, so that a day still begins at Anki's hour across a clock change.
+            cutoff = datetime.fromtimestamp(col.sched.day_cutoff)
+            starts = [int((cutoff - timedelta(days=i)).timestamp() * 1000) for i in range(n, -1, -1)]
+            # ease 0 = rescheduled by hand. Deleted cards have no row in cards, so their deck is null.
+            rows = col.db.all(
+                "select r.id, r.cid, r.ease, r.time, case when c.odid then c.odid else c.did end "
+                "from revlog r left join cards c on c.id = r.cid "
+                "where r.id >= ? and r.id < ? and r.ease between 1 and 4 order by r.id", starts[0], starts[-1])
+            if wanted is not None:
+                rows = [r for r in rows if r[4] in wanted]
+
+            by_deck: Dict[Any, List[Any]] = {}
+            by_day: Dict[int, List[Any]] = {}
+            for r in rows:
+                by_deck.setdefault(r[4], []).append(r)
+                by_day.setdefault(bisect_right(starts, r[0]) - 1, []).append(r)
+            out: Dict[str, Any] = {"deck": name, "days": n, "total": self._review_totals(rows)}
+            out["by_deck"] = sorted(
+                ({"deck": "(deleted cards)" if d is None else col.decks.name(d), "reviews": len(rs),
+                  "study_minutes": round(sum(r[3] for r in rs) / 60000, 1)} for d, rs in by_deck.items()),
+                key=lambda d: d["deck"])
+            if n > 1:
+                out["by_day"] = [{"date": (cutoff - timedelta(days=n - i)).date().isoformat(),
+                                  **self._review_totals(by_day[i])} for i in sorted(by_day)]
+            return out
+
+        return self.on_main(work, timeout=30)
 
     # ---------------------------------------------------------------- study settings (1.5.0)
 
