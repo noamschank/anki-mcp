@@ -262,6 +262,24 @@ class SyncServerTest(unittest.TestCase):
         with self.assertRaises(Exception):  # now even the right password is refused for a while
             self.device.sync_login("me", "correct-horse", self.public)
 
+    def test_proxy_marks_the_end_of_an_answer(self):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.connector.port, timeout=5)
+        c.request("POST", "/sync/hostKey", body=b"{}")  # refused, but answered by the sync server
+        r = c.getresponse()
+        self.assertTrue(r.getheader("Content-Length") or r.getheader("Transfer-Encoding") == "chunked")
+        r.read()
+        c.close()
+        self.device_sync(upload_if_needed=True)
+        c = http.client.HTTPConnection("127.0.0.1", self.connector.port, timeout=5)
+        key = self.device.sync_login("me", "correct-horse", self.public).hkey
+        c.request("POST", "/sync/download", body=b"\x28\xb5\x2f\xfd\x04\x00\x11\x00\x00{}" + b"", headers={
+            "anki-sync": json.dumps({"v": 11, "k": key, "c": "test", "s": "abc"})})
+        r = c.getresponse()
+        self.assertTrue(r.getheader("Content-Length") or r.getheader("Transfer-Encoding") == "chunked")
+        r.read()  # raises IncompleteRead if the end is missing
+        c.close()
+
     def test_proxy_checks_the_host(self):
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", self.connector.port, timeout=5)
