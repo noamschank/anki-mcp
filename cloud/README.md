@@ -76,6 +76,23 @@ tests pass. It keeps the app's current Fly configuration. To turn it on (once, a
 
 Without these secrets the workflow only runs the tests.
 
+## Nightly backup
+
+`cloud/backup.py` keeps copies of the collection, media included, outside Fly.io: in the releases of a
+**private** GitHub repository. It signs in to the sync server like one more device and only downloads.
+Each backup is restored once as a check. It keeps the newest 7 days, 4 weeks and 12 months, so there are
+never more than 23 files. If the collection suddenly has less than half its cards, it deletes nothing
+and the run fails, so GitHub sends you a mail.
+
+1. Create a private GitHub repository, e.g. `anki-backup`, and copy
+   [`backup-workflow.yml.example`](backup-workflow.yml.example) to `.github/workflows/backup.yml` in it.
+2. In that repository, Settings → Secrets and variables → Actions, add `SYNC_URL`
+   (`https://<APP>.fly.dev/`) and `SYNC_USER` (`anki:<sync password>`, as set up above).
+3. Actions → *Anki backup* → Run workflow, to try it.
+
+**Restore:** download the newest `.colpkg` from the repository's releases and open it in Anki on your
+computer (File → Import). It replaces the collection there. At the next sync, choose **Upload**.
+
 ## Moving from AnkiWeb
 
 If your server was set up with the old `/ankiweb` page, it still syncs with AnkiWeb until you update it.
