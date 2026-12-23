@@ -44,7 +44,7 @@ Try it: *"Let's study my Spanish deck."*
   Tokens are stored only as hashes.
 - **New…** next to the passphrase creates a new one and signs out every connected Claude account.
 - **Turn off** under *Internet access* removes the public address immediately.
-- Claude can only do what the 25 tools below allow. Read-only tools never change anything. Tools
+- Claude can only do what the 26 tools below allow. Read-only tools never change anything. Tools
   that change your collection are marked "WRITES" for Claude, and Claude is told to ask you before
   using them (except rating, burying and suspending during a review). **Deleting notes** is refused
   unless Claude passes an explicit confirmation, which it may only do after you said yes to deleting
@@ -67,6 +67,7 @@ Try it: *"Let's study my Spanish deck."*
 | `search_cards(query, deck, limit)` | – | Search the whole collection (plain words or Anki search syntax) |
 | `get_note(note_id or card_id)` | – | All fields, tags, note type and cards of a note |
 | `card_info(card_id)` | – | Due date, interval, ease, reviews, lapses of a card |
+| `get_study_stats(deck, days)` | – | Reviews, cards, study time and ratings, in total, per deck and per day; also the span from first to last review |
 | `get_note_types` | – | Note types and their field names |
 | `add_note(deck, note_type, fields, tags)` | yes | Create a note; a duplicate is reported instead of added |
 | `add_notes(notes, deck, note_type)` | yes | Create up to 100 notes; result per note (added / duplicate / error) |
