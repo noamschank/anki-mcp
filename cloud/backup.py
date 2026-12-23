@@ -49,7 +49,7 @@ def download_media(col: Collection, auth: Any, timeout: float) -> None:
             now = len(os.listdir(col.media.dir()))
             stuck = 0 if now > have else stuck + 1
             print("media download interrupted after %d files (%s)" % (now, e))
-            if stuck >= 5:
+            if stuck >= 25:
                 raise
             have = now
             time.sleep(2)
