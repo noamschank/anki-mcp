@@ -23,13 +23,36 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Iterable, List, Set, Tuple
+from typing import Any, Iterable, List, Set, Tuple
 
 from anki.collection import Collection
 from anki._backend import RustBackend
+from anki.errors import NetworkError, SyncError
 
 PREFIX = "anki-"
 DAYS, WEEKS, MONTHS = 7, 4, 12
+
+
+def download_media(col: Collection, auth: Any, timeout: float) -> None:
+    """A media sync can break off, e.g. when an answer arrives cut short. Files that arrived are kept,
+    so start again as long as each attempt gets further. Anki compares the totals at the end."""
+    end, have, stuck = time.time() + timeout, 0, 0
+    while True:
+        try:
+            col.sync_media(auth)
+            while col.media_sync_status().active:  # raises if the media sync failed
+                if time.time() > end:
+                    raise RuntimeError("Downloading the media took too long.")
+                time.sleep(0.5)
+            return
+        except (SyncError, NetworkError) as e:
+            now = len(os.listdir(col.media.dir()))
+            stuck = 0 if now > have else stuck + 1
+            print("media download interrupted after %d files (%s)" % (now, e))
+            if stuck >= 5:
+                raise
+            have = now
+            time.sleep(2)
 
 
 def download(url: str, user: str, folder: str, media_timeout: float = 1200) -> str:
@@ -45,12 +68,7 @@ def download(url: str, user: str, folder: str, media_timeout: float = 1200) -> s
         col.close_for_full_sync()
         col.full_upload_or_download(auth=auth, server_usn=None, upload=False)
         col.reopen(after_full_sync=True)
-        col.sync_media(auth)
-        end = time.time() + media_timeout
-        while col.media_sync_status().active:  # raises if the media sync failed
-            if time.time() > end:
-                raise RuntimeError("Downloading the media took too long.")
-            time.sleep(0.5)
+        download_media(col, auth, media_timeout)
         path = os.path.join(folder, "backup.colpkg")
         col.export_collection_package(path, include_media=True, legacy=False)
         return path

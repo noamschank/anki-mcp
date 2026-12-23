@@ -98,6 +98,34 @@ class BackupTest(unittest.TestCase):
         out = self.device.sync_collection(auth, sync_media=False)
         self.assertEqual(out.required, out.NO_CHANGES)
 
+    def test_media_answers_cut_short(self):
+        import server
+        for i in range(60):  # more than one request's worth (25 files)
+            self.device.media.write_data("f%d.png" % i, b"%d" % i * 100)
+        self.fill_server()
+        connector = server.ConnectorServer(None, os.path.join(self.dir, "state.json"), free_port())
+        proxy, requests = cloud_app.make_sync_proxy(self.sync.port, connector), []
+
+        def cutting(h):
+            if h.path.endswith("downloadFiles"):
+                requests.append(h.path)
+                if len(requests) in (2, 3):
+                    h.send(200, b"PK cut short", ctype="application/octet-stream")
+                    return
+            proxy(h)
+
+        for prefix in cloud_app.SYNC_PREFIXES:
+            connector.prefix_routes[prefix] = cutting
+        connector.start()
+        self.addCleanup(connector.stop)
+        with mock.patch.dict(os.environ, {"SYNC_URL": "http://127.0.0.1:%d/" % connector.port}):
+            backup.main()
+        self.assertGreater(len(requests), 3)
+        path = os.path.join(self.dir, "restored.colpkg")
+        with open(path, "wb") as f:
+            f.write(self.github.files[self.today])
+        self.assertEqual(backup.check(path), (3, 61))
+
     def test_shrunken_collection_deletes_nothing(self):
         self.fill_server()
         self.github.releases = {"anki-2020-01-%02d" % d: "x (5000 cards)" for d in range(1, 31)}
