@@ -1,0 +1,33 @@
+# Copy to .github/workflows/backup.yml in a PRIVATE repository (see cloud/README.md).
+name: Anki backup
+
+on:
+  schedule:
+    - cron: "43 21 * * *"   # every evening, UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to create and delete this repository's releases
+
+concurrency:
+  group: anki-backup
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: noamschank/anki-mcp
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install anki==26.9.5
+      - run: python cloud/backup.py
+        env:
+          SYNC_URL: ${{ secrets.SYNC_URL }}
+          SYNC_USER: ${{ secrets.SYNC_USER }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
