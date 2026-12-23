@@ -17,7 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        # macOS only on main or by hand: GitHub is often short of Mac machines, and a job that never gets
+        # one makes the whole run fail.
+        os: ${{ fromJSON((github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '["macos-latest", "windows-latest", "ubuntu-latest"]' || '["windows-latest", "ubuntu-latest"]') }}
         python: ["3.9", "3.13"]   # oldest and newest Python bundled with supported Anki versions
         exclude:                  # GitHub's current Linux/macOS images no longer provide Python 3.9
           - os: ubuntu-latest
