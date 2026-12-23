@@ -160,15 +160,18 @@ TOOLS = [
     _tool("get_study_stats",
           "Read-only. How much and how long the user studied: reviews, different cards, study time, "
           "Again/Hard/Good/Easy, first and last review; also per deck (subdecks listed separately, by the deck a "
-          "card is in now) and, with days > 1, per day (days without reviews are left out). study_minutes adds up "
-          "the answer times, each capped at about a minute, so it is rather too low, especially when studying by "
-          "voice. span_minutes is the time from the first to the last review and includes breaks (over several "
-          "days also the nights: use the spans in by_day). When asked how long they studied, give both and "
-          "say which is which.",
+          "card is in now) and, with days > 1, per day (days without reviews are left out). study_minutes is "
+          "the study time without breaks: the time between two reviews counts in full, unless it is longer than "
+          "break_minutes; then it was a break and only the answer time counts. When asked how long they studied, "
+          "give only study_minutes, no second number. Its weakness: a single card that takes longer than "
+          "break_minutes counts as a break. With days = 1 also sessions: the blocks of study between breaks, "
+          "with start, end, study_minutes and reviews (with deck: only that deck's reviews).",
           {"deck": {"type": "string", "description": "Optional: only this deck and its subdecks (partial name ok)"},
            "days": {"type": "integer", "default": 1, "minimum": 1, "maximum": 365,
                     "description": "Number of study days including today; 1 = today. A day begins at Anki's "
-                                   "'next day starts at' hour, not at midnight"}}),
+                                   "'next day starts at' hour, not at midnight"},
+           "break_minutes": {"type": "integer", "default": 5, "minimum": 1, "maximum": 60,
+                             "description": "More than this many minutes between two reviews count as a break"}}),
     _tool("get_note_types", "Read-only. Lists note types with their field names; call before adding notes."),
     # --- changing the collection
     _tool("add_note", "WRITES: creates one note. Refuses (and reports) a duplicate instead of adding it.",

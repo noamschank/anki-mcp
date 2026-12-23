@@ -195,13 +195,14 @@ class CloudBridgeTest(unittest.TestCase):
 
     def test_stats_without_reviews(self):
         empty = {"reviews": 0, "cards": 0, "study_minutes": 0, "ratings": {"Again": 0, "Hard": 0, "Good": 0, "Easy": 0},
-                 "first_review": None, "last_review": None, "span_minutes": 0}
+                 "first_review": None, "last_review": None}
         self.assertEqual(self.b.tool_get_study_stats(),
-                         {"deck": "all decks", "days": 1, "total": empty, "by_deck": []})
+                         {"deck": "all decks", "days": 1, "total": empty, "by_deck": [], "sessions": []})
         r = self.b.tool_get_study_stats(deck="Test", days=7)
         self.assertEqual((r["total"], r["by_deck"], r["by_day"]), (empty, [], []))
+        self.assertNotIn("sessions", r)
 
-    def test_stats_count_time_and_span(self):
+    def test_stats_count_and_time(self):
         a, b, c = self.cards()
         t = self.day_start() + 3600 * 1000
         self.log_review(t, a, ease=1, ms=30000)
@@ -210,19 +211,22 @@ class CloudBridgeTest(unittest.TestCase):
         self.log_review(t + 1800000, c, ease=4, ms=60000)
         self.log_review(t + 3600000, c, ease=0, ms=0, kind=4)  # rescheduled by hand: not a review
         total = self.b.tool_get_study_stats()["total"]
-        self.assertEqual((total["reviews"], total["cards"], total["study_minutes"]), (4, 3, 2.5))
+        self.assertEqual((total["reviews"], total["cards"], total["study_minutes"]), (4, 3, 3.5))  # 0.5 + 1 + 1, break, 1
         self.assertEqual(total["ratings"], {"Again": 1, "Hard": 1, "Good": 1, "Easy": 1})
-        self.assertEqual(total["span_minutes"], 30)
+        self.assertNotIn("span_minutes", total)
         self.assertEqual(datetime.fromisoformat(total["first_review"]).timestamp(), t // 1000)
         self.assertEqual(datetime.fromisoformat(total["last_review"]).timestamp(), t // 1000 + 1800)
 
     def test_stats_of_real_ratings(self):
-        for seconds in (30, 600):  # the second one is capped at a minute
+        for seconds in (30, 600):  # the second answer time is capped at a minute
             card = self.b._current() or self.b.tool_start_review("Test::Sub")["card"]
             self.b.shown[card["card_id"]] = time.time() - seconds
             self.b.tool_rate_card(4, card_id=card["card_id"])
+        times = self.b.col.db.list("select time from revlog order by id")
+        self.assertEqual([round(ms / 1000) for ms in times], [30, 60])
         total = self.b.tool_get_study_stats()["total"]
-        self.assertEqual((total["reviews"], total["ratings"]["Easy"], total["study_minutes"]), (2, 2, 1.5))
+        # The second rating followed at once, so only the first card's answer time counts.
+        self.assertEqual((total["reviews"], total["ratings"]["Easy"], total["study_minutes"]), (2, 2, 0.5))
 
     def test_stats_day_begins_at_ankis_hour(self):
         a, b, _ = self.cards()
@@ -241,7 +245,7 @@ class CloudBridgeTest(unittest.TestCase):
         sub = self.cards()[0]
         top, similar = self.add_card("Test"), self.add_card("Testament")
         for i, cid in enumerate((sub, sub, top, similar)):
-            self.log_review(self.day_start() + i * 1000, cid, ms=30000)
+            self.log_review(self.day_start() + i * 30000, cid, ms=30000)
         r = self.b.tool_get_study_stats()
         self.assertEqual(r["total"]["reviews"], 4)
         self.assertEqual(r["by_deck"], [{"deck": "Test", "reviews": 1, "study_minutes": 0.5},
@@ -259,15 +263,75 @@ class CloudBridgeTest(unittest.TestCase):
         for days_ago, cid, ms in ((0, a, 60000), (2, a, 30000), (2, b, 30000), (3, b, 60000)):
             self.log_review(self.day_start(days_ago) + (3600 if cid == a else 7200) * 1000, cid, ms=ms)
         r = self.b.tool_get_study_stats(days=3)  # today and the two days before
-        self.assertEqual((r["total"]["reviews"], r["total"]["cards"], r["total"]["study_minutes"]), (3, 2, 2.0))
+        self.assertEqual((r["total"]["reviews"], r["total"]["cards"], r["total"]["study_minutes"]), (3, 2, 2.0))  # an hour apart
         today = datetime.fromtimestamp(self.day_start() / 1000).date()
         self.assertEqual([d["date"] for d in r["by_day"]], [str(today - timedelta(days=2)), str(today)])
-        self.assertEqual([(d["reviews"], d["cards"], d["study_minutes"], d["span_minutes"]) for d in r["by_day"]],
-                         [(2, 2, 1.0, 60), (1, 1, 1.0, 0)])
+        self.assertEqual([(d["reviews"], d["cards"], d["study_minutes"]) for d in r["by_day"]],
+                         [(2, 2, 1.0), (1, 1, 1.0)])
         self.assertEqual(self.b.tool_get_study_stats(days=4)["total"]["reviews"], 4)
         self.assertNotIn("by_day", self.b.tool_get_study_stats())
         for bad in (0, 366, "x"):
             self.assertIn("error", self.b.tool_get_study_stats(days=bad))
+
+    def log_minutes(self, *reviews):
+        """Log reviews of (minutes since the day began, card), each with an answer time of 30 seconds."""
+        for minutes, cid in reviews:
+            self.log_review(self.day_start() + round(minutes * 60000), cid, ms=30000)
+
+    def sessions(self, **kwargs):
+        """The sessions as (start, end, study minutes, reviews), start and end in minutes since the day began."""
+        def at(iso):
+            return round((datetime.fromisoformat(iso).timestamp() - self.day_start() / 1000) / 60, 2)
+        return [(at(s["start"]), at(s["end"]), s["study_minutes"], s["reviews"])
+                for s in self.b.tool_get_study_stats(**kwargs)["sessions"]]
+
+    def test_stats_gap_of_exactly_the_break_counts(self):
+        a, b, _ = self.cards()
+        self.log_minutes((10, a), (15, b))
+        self.assertEqual(self.b.tool_get_study_stats()["total"]["study_minutes"], 5.5)
+        self.assertEqual(self.sessions(), [(9.5, 15, 5.5, 2)])
+
+    def test_stats_gap_just_over_the_break(self):
+        a, b, _ = self.cards()
+        self.log_review(self.day_start() + 600000, a, ms=30000)
+        self.log_review(self.day_start() + 900001, b, ms=30000)  # 5 minutes and a millisecond later
+        self.assertEqual(self.b.tool_get_study_stats()["total"]["study_minutes"], 1.0)
+        self.assertEqual([s[2:] for s in self.sessions()], [(0.5, 1), (0.5, 1)])
+
+    def test_stats_long_break_between_two_sessions(self):
+        a, b, c = self.cards()
+        self.log_minutes((10, a), (13, b), (17, c), (137, a), (140, b))
+        self.assertEqual(self.b.tool_get_study_stats()["total"]["study_minutes"], 11.0)
+        self.assertEqual(self.sessions(), [(9.5, 17, 7.5, 3), (136.5, 140, 3.5, 2)])
+
+    def test_stats_changing_decks_is_not_a_break(self):
+        a, other = self.cards()[0], self.add_card("Other")
+        self.log_minutes((10, a), (14, other), (18, a))
+        r = self.b.tool_get_study_stats()
+        self.assertEqual(r["total"]["study_minutes"], 8.5)
+        self.assertEqual([(d["deck"], d["study_minutes"]) for d in r["by_deck"]], [("Other", 4.0), ("Test::Sub", 4.5)])
+        self.assertEqual(self.sessions(), [(9.5, 18, 8.5, 3)])
+        # The filter leaves the times as they are, but only this deck's reviews make its sessions.
+        self.assertEqual(self.b.tool_get_study_stats(deck="Test::Sub")["total"]["study_minutes"], 4.5)
+        self.assertEqual(self.sessions(deck="Test::Sub"), [(9.5, 10, 0.5, 1), (14, 18, 4.0, 1)])
+        self.assertEqual(self.sessions(deck="Other"), [(10, 14, 4.0, 1)])
+
+    def test_stats_study_time_starts_anew_each_day(self):
+        a, b, c = self.cards()
+        self.log_minutes((-3, a), (-1, b), (1, c))  # two minutes apart, across the day boundary
+        r = self.b.tool_get_study_stats(days=2)
+        self.assertEqual([d["study_minutes"] for d in r["by_day"]], [2.5, 0.5])
+        self.assertEqual((r["total"]["study_minutes"], r["by_deck"][0]["study_minutes"]), (3.0, 3.0))
+        self.assertEqual(self.b.tool_get_study_stats()["total"]["study_minutes"], 0.5)  # the same without yesterday
+
+    def test_stats_break_minutes(self):
+        a, b, c = self.cards()
+        self.log_minutes((10, a), (12, b), (22, c))
+        for minutes, study, blocks in ((1, 1.5, 3), (2, 3.0, 2), (5, 3.0, 2), (10, 12.5, 1), (60, 12.5, 1)):
+            r = self.b.tool_get_study_stats(break_minutes=minutes)
+            self.assertEqual((r["total"]["study_minutes"], len(r["sessions"])), (study, blocks), minutes)
+        for bad in (0, 61, -5, "x"):
+            self.assertIn("break_minutes", self.b.tool_get_study_stats(break_minutes=bad)["error"])
 
     def test_stats_filtered_deck_and_deleted_card(self):
         a, b, _ = self.cards()
