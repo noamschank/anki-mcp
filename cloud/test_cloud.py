@@ -280,6 +280,24 @@ class SyncServerTest(unittest.TestCase):
         r.read()  # raises IncompleteRead if the end is missing
         c.close()
 
+    def test_proxy_keeps_the_connection_open(self):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.connector.port, timeout=5)
+        c.connect()
+        sock = c.sock
+        for body in (b"{}", iter([b"{", b"}"]), b"{}"):  # with a length and in chunks
+            c.request("POST", "/sync/hostKey", body=body, encode_chunked=not isinstance(body, bytes),
+                      headers={} if isinstance(body, bytes) else {"Transfer-Encoding": "chunked"})
+            r = c.getresponse()
+            r.read()
+            self.assertNotEqual(r.status, 502)
+            self.assertIs(c.sock, sock)
+        c.request("POST", "/sync/hostKey", body=b"{}", headers={"Connection": "close"})
+        r = c.getresponse()
+        self.assertEqual(r.getheader("Connection"), "close")
+        r.read()
+        c.close()
+
     def test_proxy_checks_the_host(self):
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", self.connector.port, timeout=5)

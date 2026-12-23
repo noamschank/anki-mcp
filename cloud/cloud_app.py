@@ -417,7 +417,8 @@ def make_sync_proxy(port: int, connector: server.ConnectorServer):
     wrong passphrases or sync passwords in 15 minutes, both are refused for a while."""
 
     def proxy(h: Any) -> None:
-        h.close_connection = True  # one request per connection keeps the streaming simple
+        keep = not h.close_connection  # what the client asked for
+        h.close_connection = True  # unless request and answer both went through completely (see below)
         chunked = (h.headers.get("Transfer-Encoding") or "").lower() == "chunked"  # Anki sends chunked
         n = int(h.headers.get("Content-Length") or 0)
         if n > MAX_SYNC_BODY:
@@ -466,7 +467,11 @@ def make_sync_proxy(port: int, connector: server.ConnectorServer):
         framed = resp.getheader("Content-Length") is None and h.request_version == "HTTP/1.1"
         if framed:
             h.send_header("Transfer-Encoding", "chunked")
-        h.send_header("Connection", "close")
+        # Keep the connection open afterwards. Behind Fly.io's proxy, long answers were cut short when this
+        # side closed right after sending them.
+        keep = keep and (framed or resp.getheader("Content-Length") is not None)
+        if not keep:
+            h.send_header("Connection", "close")
         h.end_headers()
         try:
             while True:
@@ -477,6 +482,7 @@ def make_sync_proxy(port: int, connector: server.ConnectorServer):
             if framed:
                 h.wfile.write(b"0\r\n\r\n")
             h.wfile.flush()
+            h.close_connection = not keep
         finally:
             up.close()
 
