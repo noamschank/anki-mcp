@@ -63,6 +63,19 @@ Then connect your devices, **computer first**:
 Update later with `~/.fly/bin/flyctl deploy --remote-only` from the repository. Logs:
 `~/.fly/bin/flyctl logs --app <APP>`.
 
+### Automatic updates with GitHub Actions
+
+`.github/workflows/deploy-cloud.yml` deploys whenever the server's code changes on `main`, after the
+tests pass. It keeps the app's current Fly configuration. To turn it on (once, after the first deploy):
+
+1. Create a token that can only manage this app, valid for one year:
+   `~/.fly/bin/flyctl tokens create deploy --app <APP> --name github-actions --expiry 8760h`
+2. In the GitHub repository, Settings → Secrets and variables → Actions → New repository secret:
+   `FLY_API_TOKEN` (the whole output, including `FlyV1`) and `FLY_APP` (the app's name).
+3. Actions → *Deploy cloud version* → Run workflow.
+
+Without these secrets the workflow only runs the tests.
+
 ## Moving from AnkiWeb
 
 If your server was set up with the old `/ankiweb` page, it still syncs with AnkiWeb until you update it.

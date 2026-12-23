@@ -1,0 +1,62 @@
+name: Deploy cloud version
+
+# Deploys to Fly.io when the server's code changes on main, or by hand (Actions > Run workflow).
+# Needs two repository secrets (see cloud/README.md); without them it does nothing:
+#   FLY_API_TOKEN  a deploy token for this one app
+#   FLY_APP        the app's name (a secret only so that it stays out of the public logs)
+
+on:
+  push:
+    branches: [main]
+    paths:   # what ends up in the image
+      - "cloud/cloud_app.py"
+      - "cloud/Dockerfile"
+      - "anki-addon/claude_connector/server.py"
+      - "anki-addon/claude_connector/anki_bridge.py"
+      - ".github/workflows/deploy-cloud.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-cloud
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install anki==26.9.5
+      - name: Tests (a failure stops the deploy)
+        run: |
+          python -m unittest discover -s cloud
+          python -m unittest discover -s anki-addon/tests
+      - name: Check for the secrets
+        id: secrets
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_APP: ${{ secrets.FLY_APP }}
+        run: |
+          if [ -n "$FLY_API_TOKEN" ] && [ -n "$FLY_APP" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Not deployed: the secrets FLY_API_TOKEN and FLY_APP are not both set."
+          fi
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1  # v1.6
+        if: steps.secrets.outputs.present == 'true'
+        with:
+          version: 0.5.39
+      - name: Deploy
+        if: steps.secrets.outputs.present == 'true'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_APP: ${{ secrets.FLY_APP }}
+        # No fly.toml in the repository: flyctl then keeps the app's current configuration.
+        run: flyctl deploy --app "$FLY_APP" --dockerfile cloud/Dockerfile --remote-only --ha=false
