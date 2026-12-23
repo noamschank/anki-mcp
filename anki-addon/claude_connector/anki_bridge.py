@@ -683,26 +683,57 @@ class AnkiBridge:
         return self.on_main(work)
 
     @staticmethod
-    def _review_totals(rows: List[Any]) -> Dict[str, Any]:
-        """Totals of revlog rows (id, cid, ease, time, ...), oldest first. id = when the card was rated (ms)."""
-        def clock(ms: int) -> str:  # with the UTC offset: the cloud version's clock is not the user's
-            return datetime.fromtimestamp(ms // 1000).astimezone().isoformat()
+    def _clock(ms: int) -> str:  # with the UTC offset: the cloud version's clock is not the user's
+        return datetime.fromtimestamp(ms // 1000).astimezone().isoformat()
 
+    @staticmethod
+    def _minutes(rows: List[Any]) -> float:
+        return round(sum(r[3] for r in rows) / 60000, 1)
+
+    @staticmethod
+    def _with_study_time(rows: List[Any], starts: List[int], break_ms: int) -> List[Any]:
+        """Replace the answer time of revlog rows (id, cid, ease, time, deck), oldest first, by the study time:
+        the whole gap since the previous review of the same study day. After a break (a gap longer than
+        break_ms) and for the first review of a day, only the answer time counts. Needs the rows of all decks."""
+        out, previous, previous_day = [], 0, None
+        for at, cid, ease, ms, did in rows:
+            day, gap = bisect_right(starts, at), at - previous
+            out.append((at, cid, ease, gap if day == previous_day and gap <= break_ms else ms, did))
+            previous, previous_day = at, day
+        return out
+
+    def _sessions(self, rows: List[Any], break_ms: int) -> List[Dict[str, Any]]:
+        """Blocks of reviews without a break. A block starts when its first card's study time starts."""
+        blocks: List[List[Any]] = []
+        for r in rows:
+            if blocks and r[0] - blocks[-1][-1][0] <= break_ms:
+                blocks[-1].append(r)
+            else:
+                blocks.append([r])
+        return [{"start": self._clock(b[0][0] - b[0][3]), "end": self._clock(b[-1][0]),
+                 "study_minutes": self._minutes(b), "reviews": len(b)} for b in blocks]
+
+    def _review_totals(self, rows: List[Any]) -> Dict[str, Any]:
+        """Totals of rows from _with_study_time, oldest first. row[0] = when the card was rated (ms)."""
         return {
             "reviews": len(rows),
             "cards": len({r[1] for r in rows}),
-            "study_minutes": round(sum(r[3] for r in rows) / 60000, 1),
+            "study_minutes": self._minutes(rows),
             "ratings": {name: sum(1 for r in rows if r[2] == ease) for ease, name in EASE_NAMES.items()},
-            "first_review": clock(rows[0][0]) if rows else None,
-            "last_review": clock(rows[-1][0]) if rows else None,
-            "span_minutes": round((rows[-1][0] - rows[0][0]) / 60000, 1) if rows else 0,
+            "first_review": self._clock(rows[0][0]) if rows else None,
+            "last_review": self._clock(rows[-1][0]) if rows else None,
         }
 
-    def tool_get_study_stats(self, deck: Optional[str] = None, days: int = 1) -> Dict[str, Any]:
+    def tool_get_study_stats(self, deck: Optional[str] = None, days: int = 1,
+                             break_minutes: int = 5) -> Dict[str, Any]:
         try:
             n = self._as_int(days, 1, 365)
         except ValueError as e:
             return {"error": "days: %s" % e}
+        try:
+            break_ms = self._as_int(break_minutes, 1, 60) * 60000
+        except ValueError as e:
+            return {"error": "break_minutes: %s" % e}
 
         def work() -> Dict[str, Any]:
             col = self._col()
@@ -727,6 +758,8 @@ class AnkiBridge:
                 "select r.id, r.cid, r.ease, r.time, case when c.odid then c.odid else c.did end "
                 "from revlog r left join cards c on c.id = r.cid "
                 "where r.id >= ? and r.id < ? and r.ease between 1 and 4 order by r.id", starts[0], starts[-1])
+            # Before the deck filter: changing decks is not a break, and the decks add up to the total.
+            rows = self._with_study_time(rows, starts, break_ms)
             if wanted is not None:
                 rows = [r for r in rows if r[4] in wanted]
 
@@ -738,9 +771,11 @@ class AnkiBridge:
             out: Dict[str, Any] = {"deck": name, "days": n, "total": self._review_totals(rows)}
             out["by_deck"] = sorted(
                 ({"deck": "(deleted cards)" if d is None else col.decks.name(d), "reviews": len(rs),
-                  "study_minutes": round(sum(r[3] for r in rs) / 60000, 1)} for d, rs in by_deck.items()),
+                  "study_minutes": self._minutes(rs)} for d, rs in by_deck.items()),
                 key=lambda d: d["deck"])
-            if n > 1:
+            if n == 1:
+                out["sessions"] = self._sessions(rows, break_ms)
+            else:
                 out["by_day"] = [{"date": (cutoff - timedelta(days=n - i)).date().isoformat(),
                                   **self._review_totals(by_day[i])} for i in sorted(by_day)]
             return out

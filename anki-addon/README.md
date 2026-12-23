@@ -67,7 +67,7 @@ Try it: *"Let's study my Spanish deck."*
 | `search_cards(query, deck, limit)` | – | Search the whole collection (plain words or Anki search syntax) |
 | `get_note(note_id or card_id)` | – | All fields, tags, note type and cards of a note |
 | `card_info(card_id)` | – | Due date, interval, ease, reviews, lapses of a card |
-| `get_study_stats(deck, days)` | – | Reviews, cards, study time and ratings, in total, per deck and per day; also the span from first to last review |
+| `get_study_stats(deck, days, break_minutes)` | – | Reviews, cards, study time without breaks and ratings, in total, per deck and per day; for a single day also the study sessions. More than `break_minutes` (default 5) between two reviews count as a break |
 | `get_note_types` | – | Note types and their field names |
 | `add_note(deck, note_type, fields, tags)` | yes | Create a note; a duplicate is reported instead of added |
 | `add_notes(notes, deck, note_type)` | yes | Create up to 100 notes; result per note (added / duplicate / error) |
