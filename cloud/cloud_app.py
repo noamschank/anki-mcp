@@ -461,6 +461,11 @@ def make_sync_proxy(port: int, connector: server.ConnectorServer):
         for k, v in resp.getheaders():
             if k.lower() not in HOP_BY_HOP:
                 h.send_header(k, v)
+        # Say where the answer ends. Without a length or chunks, an answer that is cut short on the way
+        # looks complete to the client (seen with media downloads behind Fly.io's proxy).
+        framed = resp.getheader("Content-Length") is None and h.request_version == "HTTP/1.1"
+        if framed:
+            h.send_header("Transfer-Encoding", "chunked")
         h.send_header("Connection", "close")
         h.end_headers()
         try:
@@ -468,7 +473,9 @@ def make_sync_proxy(port: int, connector: server.ConnectorServer):
                 chunk = resp.read(64 * 1024)
                 if not chunk:
                     break
-                h.wfile.write(chunk)
+                h.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk) if framed else chunk)
+            if framed:
+                h.wfile.write(b"0\r\n\r\n")
             h.wfile.flush()
         finally:
             up.close()
