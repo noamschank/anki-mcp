@@ -1,0 +1,56 @@
+name: Release add-on
+
+# Publishes the add-on version on main. Only by hand: Actions > Release add-on > Run workflow.
+# Before that, raise VERSION in anki-addon/claude_connector/server.py and describe the version in
+# anki-addon/RELEASE_NOTES.md.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to create the release
+
+concurrency:
+  group: release-addon
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Check version and release notes
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^VERSION = "\([0-9.]*\)"$/\1/p' anki-addon/claude_connector/server.py)
+          [ -n "$version" ] || { echo "::error::No VERSION found in server.py"; exit 1; }
+          [ "$(head -n 1 anki-addon/RELEASE_NOTES.md)" = "# $version" ] || {
+            echo "::error::anki-addon/RELEASE_NOTES.md does not start with '# $version'"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/addon-v$version" > /dev/null; then
+            echo "::error::Version $version is already released"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Tests
+        run: |
+          pip install anki==26.9.5
+          python -m unittest discover -s anki-addon/tests
+      - name: Build
+        run: |
+          find anki-addon/claude_connector -name __pycache__ -prune -exec rm -r {} +
+          sh anki-addon/build.sh
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          tail -n +3 anki-addon/RELEASE_NOTES.md > "$RUNNER_TEMP/notes.md"
+          gh release create "addon-v$VERSION" anki-addon/dist/claude_connector.ankiaddon \
+            --target "$GITHUB_SHA" --title "Claude Connector $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
