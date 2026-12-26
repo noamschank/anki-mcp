@@ -21,7 +21,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlencode, urlparse
 
-VERSION = "1.6.1"
+try:
+    from . import study_settings  # inside Anki, as part of the add-on package
+except ImportError:
+    import study_settings  # cloud version and tests
+
+VERSION = "1.7.0"
 SCOPE = "anki"
 ACCESS_TTL = 60 * 60
 REFRESH_TTL = 90 * 24 * 60 * 60
@@ -49,9 +54,10 @@ suspend_card (ask first if it is unclear which one they mean).
 Read-only tools can be used freely. Before any tool marked WRITES other than rating, burying or
 suspending during a review, say briefly what you will change and get the user's OK. delete_notes
 needs an explicit yes from the user for exactly those notes. To add notes, check the field names with
-get_note_types first. Most changes can be undone with undo_last_rating right afterwards (deck options cannot: set the old
-values again). For study settings, read them with get_study_settings first, say what you will change
-(and, for deck options, which decks share the preset), and get the user's OK.
+get_note_types first. Most changes can be undone with undo_last_rating right afterwards. For study settings, read them with get_study_settings first, say what you will change
+(and, for deck options, which decks share the preset or whether the whole collection is affected), and get
+the user's OK. If a settings tool asks for confirm, explain what happens to the cards and set confirm only
+after an explicit yes. When reading settings out, mention only what the user asked about.
 search_cards finds cards on a topic (e.g. "are there other cards about this?"); it does not change
 anything and does not disturb the running review. Summarise the hits briefly instead of reading them all.
 edit_card changes the text of a card (e.g. to rename it or fix a mistake). Before calling it, tell
@@ -122,6 +128,8 @@ _NIDS = {"type": "array", "items": {"type": "integer"}, "description": "note_ids
 _TAGS = {"type": "array", "items": {"type": "string"}, "description": "Tags, e.g. ['exam', 'OR::AT']"}
 _GUARD = {"type": "integer", "description": "card_id of the current card (guards against acting on the wrong card)"}
 _WHOLE = {"type": "boolean", "default": False, "description": "Also affect the note's other cards (e.g. reverse)"}
+_CONFIRM = {"type": "boolean", "default": False,
+            "description": "Only true after the user explicitly agreed to the effect on their cards"}
 _NOTE = {"type": "object", "properties": {
     "deck": {"type": "string", "description": "Existing deck, e.g. 'Spanish::Verbs'"},
     "note_type": {"type": "string", "description": "Note type name from get_note_types, e.g. 'Basic', 'Cloze'"},
@@ -197,24 +205,33 @@ TOOLS = [
     _tool("sync", "WRITES: syncs the collection (as Anki's Sync button; the cloud version syncs with the user's own sync server, never AnkiWeb); waits until done."),
     # --- study settings
     _tool("get_study_settings",
-          "Read-only. Anki's global study preferences, and with a deck: that deck's options preset "
-          "(new cards/day, reviews/day, steps, intervals, retention, burying, leeches) and which other decks share it.",
+          "Read-only. Anki's global study preferences, and with a deck: all its deck options (daily limits, new cards, "
+          "lapses, display order, burying, timer, auto advance, audio, FSRS, easy days, advanced), which other decks "
+          "share the preset, and which options apply to the whole collection.",
           {"deck": {"type": "string", "description": "Optional deck whose options to show"}}),
     _tool("set_preferences",
-          "WRITES: changes Anki's global study preferences for the whole collection. Keys: next_day_starts_at_hour, "
-          "learn_ahead_limit_minutes, timebox_minutes, show_remaining_due_counts, show_intervals_on_buttons, "
-          "load_balancer, fsrs. Returns old and new values.",
-          {"settings": {"type": "object", "description": "e.g. {\"timebox_minutes\": 20}"}}, ["settings"]),
+          "WRITES: changes Anki's global study preferences for the whole collection. The keys, ranges and meanings are "
+          "in the schema of settings. If one value is invalid, nothing is changed. fsrs needs confirm: true. Returns "
+          "old and new values.",
+          {"settings": study_settings.schema(study_settings.PREFERENCES, '{"timebox_minutes": 20}'),
+           "confirm": _CONFIRM}, ["settings"]),
     _tool("set_deck_options",
-          "WRITES: changes a deck's options preset. Keys: new_cards_per_day, maximum_reviews_per_day, learning_steps, "
-          "relearning_steps, graduating_interval_days, easy_interval_days, maximum_interval_days, desired_retention, "
-          "new_cards_order, bury_new_siblings, bury_review_siblings, bury_interday_learning_siblings, leech_threshold, "
-          "leech_action. A preset can be shared by several decks: check with get_study_settings first and, if it is "
-          "shared, ask whether to change all of them or only this deck (only_this_deck: true). Not undoable: to "
-          "revert, set the returned old values again.",
-          {"deck": {"type": "string"}, "settings": {"type": "object", "description": "e.g. {\"new_cards_per_day\": 10}"},
+          "WRITES: changes a deck's options, e.g. maximum_answer_seconds. The keys, ranges and meanings are in the "
+          "schema of settings. If one value is invalid, nothing is changed. Most options belong to a preset that "
+          "several decks can share: check with get_study_settings first and, if it is shared, ask whether to change "
+          "all of them or only this deck (only_this_deck: true). Keys with _this_deck or _today_only affect just this "
+          "deck. These apply to the WHOLE COLLECTION, even with only_this_deck: "
+          + ", ".join(s.key for s in study_settings.DECK_OPTIONS
+                      if s.scope == study_settings.COLLECTION and not s.readonly)
+          + ". Refused without confirm: true, because they affect existing cards: "
+          + ", ".join(s.key for s in study_settings.DECK_OPTIONS if s.confirm)
+          + ". Cards are never rescheduled unless reschedule_cards_on_change is set in the same call. Returns old and "
+          "new values.",
+          {"deck": {"type": "string"},
+           "settings": study_settings.schema(study_settings.DECK_OPTIONS, '{"maximum_answer_seconds": 120}'),
            "only_this_deck": {"type": "boolean", "default": False,
-                              "description": "Give this deck its own copy of the preset first"}},
+                              "description": "Give this deck its own copy of the preset first"},
+           "confirm": _CONFIRM},
           ["deck", "settings"]),
 ]
 

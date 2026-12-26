@@ -147,12 +147,26 @@ class CloudBridgeTest(unittest.TestCase):
         s = self.b.tool_get_study_settings()
         self.assertTrue(s["anki_version"])
         self.assertEqual(s["preferences"]["next_day_starts_at_hour"], 4)
-        r = self.b.tool_set_preferences({"timebox_minutes": 20, "next_day_starts_at_hour": 5, "fsrs": True})
+        r = self.b.tool_set_preferences({"timebox_minutes": 20, "next_day_starts_at_hour": 5, "fsrs": True},
+                                        confirm=True)
         self.assertEqual(r["changed"]["timebox_minutes"], {"from": 0, "to": 20})
         p = self.b.tool_get_study_settings()["preferences"]
         self.assertEqual((p["timebox_minutes"], p["next_day_starts_at_hour"], p["fsrs"]), (20, 5, True))
         self.assertIn("error", self.b.tool_set_preferences({"next_day_starts_at_hour": 30}))
         self.assertIn("error", self.b.tool_set_preferences({"colour": "red"}))
+        # kept in the desktop app, so the cloud version neither shows nor accepts them
+        self.assertNotIn("answer_keys", p)
+        r = self.b.tool_set_preferences({"timebox_minutes": 30, "spacebar_rates_card": False})
+        self.assertIn("only the add-on", r["error"])
+        self.assertEqual(self.b.tool_get_study_settings()["preferences"]["timebox_minutes"], 20)
+
+    def test_answer_time_is_limited_by_the_deck_option(self):
+        for seconds in (120, 30):
+            self.b.tool_set_deck_options("Test::Sub", {"maximum_answer_seconds": seconds})
+            card = self.b.tool_start_review("Test::Sub")["card"]["card_id"]
+            self.b.shown[card] = time.time() - 3600
+            self.b.tool_rate_card(4, card_id=card)
+            self.assertEqual(self.b.col.db.scalar("select time from revlog order by id desc limit 1"), seconds * 1000)
 
     def test_deck_options_shared_preset(self):
         self.b.tool_create_deck("Other")
