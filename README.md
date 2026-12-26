@@ -40,7 +40,8 @@ Add-on:  Claude ──HTTPS──> Tailscale Funnel ──> your computer: Anki 
 
 Tools that change the collection are marked as writing for Claude, which is told to ask before using them
 (except rating, burying and suspending during a review). `delete_notes` is refused unless Claude passes an
-explicit confirmation after you agreed. Details: [tool table](anki-addon/README.md#tools).
+explicit confirmation after you agreed; so are settings that affect existing cards (switching FSRS, FSRS
+parameters, reordering new cards, rescheduling). Details: [tool table](anki-addon/README.md#tools).
 
 ## Security
 
@@ -60,7 +61,7 @@ explicit confirmation after you agreed. Details: [tool table](anki-addon/README.
 | `cloud/` | the cloud version: `cloud_app.py`, `Dockerfile`, `fly.toml.example` |
 | `docs/` | the [original self-hosted setup](docs/legacy-self-hosted.md) (retired; code in `src/`, `deploy/`) |
 
-The cloud version reuses the add-on's `server.py` (MCP + OAuth) and `anki_bridge.py` (tools); only the
+The cloud version reuses the add-on's `server.py` (MCP + OAuth), `anki_bridge.py` (tools) and `study_settings.py` (settings table); only the
 review flow without an Anki window, the sync server and its proxy live in `cloud/cloud_app.py`.
 Tests run on macOS, Windows and Linux for every change:
 

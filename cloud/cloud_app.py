@@ -5,7 +5,7 @@ user's devices through Anki's own sync server (`python -m anki.syncserver`), whi
 connector on the same machine; the user points Anki desktop and the phone apps at it instead of
 AnkiWeb. This server never talks to AnkiWeb: AnkiWeb's terms allow only the official clients.
 
-The MCP/OAuth server and most tools are shared with the add-on (server.py, anki_bridge.py); only the
+The MCP/OAuth server and most tools are shared with the add-on (server.py, anki_bridge.py, study_settings.py); only the
 review flow (no Anki window here), the sync server and syncing are specific to this file.
 
 Environment:

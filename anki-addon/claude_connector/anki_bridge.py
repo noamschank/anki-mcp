@@ -10,6 +10,11 @@ from bisect import bisect_right
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+try:
+    from . import study_settings  # inside Anki, as part of the add-on package
+except ImportError:
+    import study_settings  # cloud version and tests
+
 EASE_NAMES = {1: "Again", 2: "Hard", 3: "Good", 4: "Easy"}
 
 # ---------------------------------------------------------------- HTML -> speakable text
@@ -110,8 +115,9 @@ class AnkiBridge:
             # unchanged drops that queue; it is rebuilt after the answer.
             col.update_card(card)
             undo_step = col.undo_status().last_step
-        # Answer time for Anki's statistics: since the card was first shown, at most a minute.
-        card.timer_started = max(self.shown.pop(card.id, time.time()), time.time() - 60)
+        # Answer time for Anki's statistics: since the card was first shown. Anki itself limits it to the
+        # deck's maximum_answer_seconds; the day is only there because Anki's field cannot hold weeks.
+        card.timer_started = max(self.shown.pop(card.id, time.time()), time.time() - 86400)
         # Anki's CardAnswer ratings are 0-based (AGAIN=0 … EASY=3); the buttons are 1-4.
         changes = col.sched.answer_card(col.sched.build_answer(card=card, states=states, rating=ease - 1))
         if undo_step is not None:
@@ -784,34 +790,7 @@ class AnkiBridge:
 
     # ---------------------------------------------------------------- study settings (1.5.0)
 
-    # Global preferences (Anki: Tools → Preferences, plus the collection-wide FSRS switch).
-    # name: (getter(prefs, col), setter(prefs, col, value), check(value) -> normalized value)
-    PREF_HELP = {
-        "next_day_starts_at_hour": "hour 0-23 when a new study day begins",
-        "learn_ahead_limit_minutes": "show learning cards this many minutes early when nothing else is due",
-        "timebox_minutes": "break reminder after this many minutes (0 = off)",
-        "show_remaining_due_counts": "show the due counts during review",
-        "show_intervals_on_buttons": "show the next interval above the answer buttons",
-        "load_balancer": "spread reviews evenly over days",
-        "fsrs": "use the FSRS scheduler (collection-wide; default parameters until optimized in Anki)",
-    }
-    DECK_HELP = {
-        "new_cards_per_day": "new cards per day",
-        "maximum_reviews_per_day": "maximum reviews per day",
-        "learning_steps": "learning steps, e.g. ['1m', '10m', '1d']",
-        "relearning_steps": "relearning steps after a lapse, e.g. ['10m']",
-        "graduating_interval_days": "interval after the last learning step (Good)",
-        "easy_interval_days": "interval when pressing Easy on a new card",
-        "maximum_interval_days": "longest interval allowed",
-        "desired_retention": "FSRS target recall probability, 0.70-0.99",
-        "new_cards_order": "'mixed', 'after_reviews' or 'before_reviews'",
-        "bury_new_siblings": "bury new siblings until the next day",
-        "bury_review_siblings": "bury review siblings until the next day",
-        "bury_interday_learning_siblings": "bury interday learning siblings",
-        "leech_threshold": "lapses before a card is a leech",
-        "leech_action": "'suspend' or 'tag_only'",
-    }
-    _MIX = {0: "mixed", 1: "after_reviews", 2: "before_reviews"}
+    # The settings themselves, their ranges and how they are stored: see study_settings.py.
 
     @staticmethod
     def _anki_version() -> Optional[str]:
@@ -830,70 +809,9 @@ class AnkiBridge:
             raise ValueError("must be between %d and %d" % (lo, hi))
         return n
 
-    @staticmethod
-    def _as_bool(v: Any) -> bool:
-        if isinstance(v, bool):
-            return v
-        if str(v).lower() in ("true", "on", "yes", "1"):
-            return True
-        if str(v).lower() in ("false", "off", "no", "0"):
-            return False
-        raise ValueError("expected true or false")
-
-    @staticmethod
-    def _steps_in(v: Any) -> List[float]:
-        """['1m', '10m', '1d'] or '1m 10m' or [1, 10] (minutes) -> minutes."""
-        items = v.replace(",", " ").split() if isinstance(v, str) else list(v or [])
-        units = {"s": 1 / 60, "m": 1, "h": 60, "d": 1440}
-        out = []
-        for it in items:
-            s = str(it).strip().lower()
-            mult = units.get(s[-1:], None)
-            num = float(s[:-1] if mult else s)
-            out.append(round(num * (mult or 1), 4))
-        if any(x <= 0 for x in out):
-            raise ValueError("steps must be positive")
-        return out
-
-    @staticmethod
-    def _steps_out(minutes: List[float]) -> List[str]:
-        def one(m: float) -> str:
-            for unit, size in (("d", 1440), ("h", 60), ("m", 1)):
-                if m >= size and abs(m / size - round(m / size)) < 1e-9:
-                    return "%d%s" % (round(m / size), unit)
-            return "%gs" % (m * 60)
-        return [one(float(m)) for m in minutes]
-
-    def _prefs_dict(self) -> Dict[str, Any]:
-        col = self._col()
-        p = col.get_preferences()
-        return {
-            "next_day_starts_at_hour": p.scheduling.rollover,
-            "learn_ahead_limit_minutes": p.scheduling.learn_ahead_secs // 60,
-            "timebox_minutes": p.reviewing.time_limit_secs // 60,
-            "show_remaining_due_counts": p.reviewing.show_remaining_due_counts,
-            "show_intervals_on_buttons": p.reviewing.show_intervals_on_buttons,
-            "load_balancer": p.reviewing.load_balancer_enabled,
-            "fsrs": bool(col.get_config("fsrs", False)),
-        }
-
-    def _deck_dict(self, conf: dict) -> Dict[str, Any]:
-        return {
-            "new_cards_per_day": conf["new"]["perDay"],
-            "maximum_reviews_per_day": conf["rev"]["perDay"],
-            "learning_steps": self._steps_out(conf["new"]["delays"]),
-            "relearning_steps": self._steps_out(conf["lapse"]["delays"]),
-            "graduating_interval_days": conf["new"]["ints"][0],
-            "easy_interval_days": conf["new"]["ints"][1],
-            "maximum_interval_days": conf["rev"]["maxIvl"],
-            "desired_retention": conf.get("desiredRetention"),
-            "new_cards_order": self._MIX.get(conf.get("newMix", 0), "mixed"),
-            "bury_new_siblings": conf["new"].get("bury", False),
-            "bury_review_siblings": conf["rev"].get("bury", False),
-            "bury_interday_learning_siblings": conf.get("buryInterdayLearning", False),
-            "leech_threshold": conf["lapse"]["leechFails"],
-            "leech_action": "suspend" if conf["lapse"]["leechAction"] == 0 else "tag_only",
-        }
+    def _pm(self) -> Any:
+        """The desktop app's profile manager; None in the cloud version."""
+        return getattr(self.mw, "pm", None)
 
     def _preset_for(self, deck: str) -> Tuple[Optional[int], Optional[dict], Optional[str]]:
         col = self._col()
@@ -917,7 +835,7 @@ class AnkiBridge:
 
     def tool_get_study_settings(self, deck: Optional[str] = None) -> Dict[str, Any]:
         def work() -> Dict[str, Any]:
-            out: Dict[str, Any] = {"anki_version": self._anki_version(), "preferences": self._prefs_dict()}
+            out: Dict[str, Any] = {"anki_version": self._anki_version(), "preferences": study_settings.read_preferences(self._col(), self._pm())}
             if deck:
                 did, conf, err = self._preset_for(deck)
                 if err:
@@ -926,129 +844,54 @@ class AnkiBridge:
                     out["deck"] = self._col().decks.name(did)
                     out["preset"] = conf["name"]
                     out["preset_also_used_by"] = self._sharing(conf, did)
-                    out["deck_options"] = self._deck_dict(conf)
+                    out["deck_options"] = study_settings.read_deck_options(self._col(), did)
+                    out["collection_wide_options"] = [
+                        s.key for s in study_settings.DECK_OPTIONS
+                        if s.scope == study_settings.COLLECTION and s.key in out["deck_options"]]
             return out
 
         return self.on_main(work)
 
-    def tool_set_preferences(self, settings: Dict[str, Any]) -> Dict[str, Any]:
-        if not isinstance(settings, dict) or not settings:
-            return {"error": "settings must be an object, e.g. {\"timebox_minutes\": 20}",
-                    "available": self.PREF_HELP}
-        unknown = [k for k in settings if k not in self.PREF_HELP]
-        if unknown:
-            return {"error": "Unknown setting(s): %s" % ", ".join(unknown), "available": self.PREF_HELP}
-
+    def tool_set_preferences(self, settings: Dict[str, Any], confirm: bool = False) -> Dict[str, Any]:
         def work() -> Dict[str, Any]:
-            col = self._col()
-            before = self._prefs_dict()
-            p = col.get_preferences()
             try:
-                for k, v in settings.items():
-                    if k == "next_day_starts_at_hour":
-                        p.scheduling.rollover = self._as_int(v, 0, 23)
-                    elif k == "learn_ahead_limit_minutes":
-                        p.scheduling.learn_ahead_secs = self._as_int(v, 0, 1440) * 60
-                    elif k == "timebox_minutes":
-                        p.reviewing.time_limit_secs = self._as_int(v, 0, 1440) * 60
-                    elif k == "show_remaining_due_counts":
-                        p.reviewing.show_remaining_due_counts = self._as_bool(v)
-                    elif k == "show_intervals_on_buttons":
-                        p.reviewing.show_intervals_on_buttons = self._as_bool(v)
-                    elif k == "load_balancer":
-                        p.reviewing.load_balancer_enabled = self._as_bool(v)
-                    elif k == "fsrs":
-                        self._as_bool(v)
-            except ValueError as e:
-                return {"error": "%s: %s" % (k, e)}
-            changes = col.set_preferences(p)
-            if "fsrs" in settings:
-                changes = col.set_config("fsrs", self._as_bool(settings["fsrs"]), undoable=True)
-            self._notify(changes)
-            after = self._prefs_dict()
-            return {"changed": {k: {"from": before[k], "to": after[k]} for k in settings}}
+                out, changes = study_settings.write_preferences(self._col(), settings, confirm, self._pm())
+            except study_settings.Refused as e:
+                return {"error": str(e), **e.extra}
+            if changes is not None:
+                if hasattr(self.mw, "apply_collection_options"):
+                    self.mw.apply_collection_options()  # as Anki's preferences window does (audio)
+                self._notify(changes)
+            return out
 
-        return self.on_main(work)
+        return self.on_main(work, timeout=120)  # switching FSRS goes through all cards
 
-    def tool_set_deck_options(self, deck: str, settings: Dict[str, Any], only_this_deck: bool = False) -> Dict[str, Any]:
-        if not isinstance(settings, dict) or not settings:
-            return {"error": "settings must be an object, e.g. {\"new_cards_per_day\": 10}",
-                    "available": self.DECK_HELP}
-        unknown = [k for k in settings if k not in self.DECK_HELP]
-        if unknown:
-            return {"error": "Unknown option(s): %s" % ", ".join(unknown), "available": self.DECK_HELP}
-
+    def tool_set_deck_options(self, deck: str, settings: Dict[str, Any], only_this_deck: bool = False,
+                              confirm: bool = False) -> Dict[str, Any]:
         def work() -> Dict[str, Any]:
             col = self._col()
             did, conf, err = self._preset_for(deck)
             if err:
                 return {"error": err}
-            before = self._deck_dict(conf)
             others = self._sharing(conf, did)
-            new_preset = None
-            if only_this_deck and others["count"]:  # give this deck its own copy of the preset
-                name = col.decks.name(did)
-                new_id = col.decks.add_config_returning_id(name, clone_from=conf)
-                col.decks.set_config_id_for_deck_dict(col.decks.get(did), new_id)
-                conf, new_preset = col.decks.get_config(new_id), name
-            mix = {v: k for k, v in self._MIX.items()}
             try:
-                for k, v in settings.items():
-                    if k == "new_cards_per_day":
-                        conf["new"]["perDay"] = self._as_int(v, 0, 9999)
-                    elif k == "maximum_reviews_per_day":
-                        conf["rev"]["perDay"] = self._as_int(v, 0, 99999)
-                    elif k == "learning_steps":
-                        conf["new"]["delays"] = self._steps_in(v)
-                    elif k == "relearning_steps":
-                        conf["lapse"]["delays"] = self._steps_in(v)
-                    elif k == "graduating_interval_days":
-                        conf["new"]["ints"][0] = self._as_int(v, 1, 36500)
-                    elif k == "easy_interval_days":
-                        conf["new"]["ints"][1] = self._as_int(v, 1, 36500)
-                    elif k == "maximum_interval_days":
-                        conf["rev"]["maxIvl"] = self._as_int(v, 1, 36500)
-                    elif k == "desired_retention":
-                        r = float(v)
-                        if not 0.7 <= r <= 0.99:
-                            raise ValueError("must be between 0.70 and 0.99")
-                        conf["desiredRetention"] = r
-                    elif k == "new_cards_order":
-                        if v not in mix:
-                            raise ValueError("use one of %s" % list(mix))
-                        conf["newMix"] = mix[v]
-                    elif k == "bury_new_siblings":
-                        conf["new"]["bury"] = self._as_bool(v)
-                    elif k == "bury_review_siblings":
-                        conf["rev"]["bury"] = self._as_bool(v)
-                    elif k == "bury_interday_learning_siblings":
-                        conf["buryInterdayLearning"] = self._as_bool(v)
-                    elif k == "leech_threshold":
-                        conf["lapse"]["leechFails"] = self._as_int(v, 1, 99)
-                    elif k == "leech_action":
-                        if v not in ("suspend", "tag_only"):
-                            raise ValueError("use 'suspend' or 'tag_only'")
-                        conf["lapse"]["leechAction"] = 0 if v == "suspend" else 1
-            except (ValueError, TypeError) as e:
-                return {"error": "%s: %s" % (k, e)}
-            if conf["new"]["ints"][1] < conf["new"]["ints"][0]:
-                return {"error": "easy_interval_days must not be smaller than graduating_interval_days"}
-            col.decks.update_config(conf)
-            try:
-                from anki.collection import OpChanges
-                self._notify(OpChanges(deck_config=True, study_queues=True))
-            except Exception:
-                self._notify(None)
-            after = self._deck_dict(conf)
-            out: Dict[str, Any] = {"deck": col.decks.name(did), "preset": conf["name"],
-                                   "changed": {k: {"from": before[k], "to": after[k]} for k in settings}}
-            if new_preset:
-                out["note"] = "This deck now has its own preset '%s'; other decks are unchanged." % new_preset
-            elif others["count"]:
+                res, changes = study_settings.write_deck_options(
+                    col, did, settings, own_preset=bool(only_this_deck and others["count"]), confirm=confirm)
+            except study_settings.Refused as e:
+                return {"error": str(e), **e.extra}
+            if changes is not None:
+                self._notify(changes)
+            copied = res.pop("_copied")
+            preset = col.decks.config_dict_for_deck_id(did)["name"]
+            out: Dict[str, Any] = {"deck": col.decks.name(did), "preset": preset, **res}
+            if copied:
+                out["note"] = "This deck now has its own preset '%s'; other decks are unchanged." % preset
+            elif others["count"] and any(study_settings.DECK_BY_KEY[k].scope == study_settings.PRESET
+                                         for k in settings):
                 out["also_affected_decks"] = others
             return out
 
-        return self.on_main(work)
+        return self.on_main(work, timeout=120)  # FSRS changes can go through all cards
 
     def tool_end_review(self) -> Dict[str, str]:
         self.on_main(lambda: self.mw.moveToState("deckBrowser"))
